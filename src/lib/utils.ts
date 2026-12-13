@@ -1,0 +1,200 @@
+export function formatINR(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(safe);
+}
+
+export function formatDateTime(timestamp: number): string {
+  if (!timestamp) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date(timestamp));
+}
+
+export function isToday(timestamp: number): boolean {
+  if (!timestamp) return false;
+  const date = new Date(timestamp);
+  const now = new Date();
+  return (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  );
+}
+
+export async function hashPassword(rawPassword: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(`ipay_salt_v1:${rawPassword}`);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  const hex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `sha256:${hex}`;
+}
+
+export async function verifyPassword(rawPassword: string, storedPassword: string): Promise<boolean> {
+  if (storedPassword.startsWith('sha256:')) {
+    const hashed = await hashPassword(rawPassword);
+    return hashed === storedPassword;
+  }
+  return rawPassword === storedPassword;
+}
+
+export function generateReferralCode(name: string): string {
+  const prefix = name
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase()
+    .slice(0, 3)
+    .padEnd(3, 'X');
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `IPAY${prefix}${suffix}`;
+}
+
+export function compressImageToBase64(
+  file: File,
+  maxDimension = 800,
+  quality = 0.62
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('Please upload a valid image file (PNG, JPG, or WEBP).'));
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read the selected image file.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Unable to decode the selected image.'));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDimension || height > maxDimension) {
+          if (width >= height) {
+            height = Math.round((height * maxDimension) / width);
+            width = maxDimension;
+          } else {
+            width = Math.round((width * maxDimension) / height);
+            height = maxDimension;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas context unavailable for image compression.'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function maskAccountNumber(accNo: string): string {
+  if (!accNo) return '—';
+  const clean = accNo.trim();
+  if (clean.length <= 4) return clean;
+  return `${'•'.repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
+}
+
+export function isValidSafeImageUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:image/')
+  );
+}
+
+export function isValidSafeVideoUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('data:video/')
+  );
+}
+
+export function readVideoFileToDataUrl(file: File, maxSizeMb = 8): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('video/')) {
+      reject(new Error('Please select a valid video file (MP4, WEBM, or MOV).'));
+      return;
+    }
+    const maxBytes = maxSizeMb * 1024 * 1024;
+    if (file.size > maxBytes) {
+      reject(
+        new Error(
+          `Video file is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max ${maxSizeMb} MB allowed for direct upload, or paste a hosted video URL.`
+        )
+      );
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read the selected video file.'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function getUserDisplayId(uid: string): string {
+  if (!uid) return '10091330';
+  let hash = 0;
+  for (let i = 0; i < uid.length; i++) {
+    hash = (hash * 31 + uid.charCodeAt(i)) % 900000;
+  }
+  return String(10000000 + hash);
+}
+
+export function formatDecimal(value: number, digits = 2): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return safe.toLocaleString('en-IN', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
