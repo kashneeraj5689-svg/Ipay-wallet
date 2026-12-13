@@ -17,12 +17,27 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import {
   getFirebaseAuth,
+  getFirestoreDb,
+  getReadableFirebaseError,
   getRealtimeDb,
+  handleFirestoreError,
+  isPermissionDeniedError,
   markRealtimeDbOfflineFallback,
   markRealtimeDbPermissionDenied,
+  OperationType,
   RTDB_TIMEOUT_MS,
   shouldFallbackToLocalStore,
+  waitForAuthReady,
   withRtdbTimeout,
 } from './firebase';
 import type {
@@ -230,17 +245,33 @@ function generateId(prefix: string): string {
   return `${prefix}${ts}${rand}`;
 }
 
-function normalizeUserRecord(uid: string, raw: Partial<Omit<UserRecord, 'uid'>>): UserRecord {
+function parseTimestampMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value && typeof (value as { toMillis?: unknown }).toMillis === 'function') {
+    return Number((value as { toMillis: () => number }).toMillis()) || 0;
+  }
+  const numeric = Number(value || 0);
+  return Number.isFinite(numeric) ? numeric : 0;
+}
+
+function normalizeUserRecord(
+  uid: string,
+  raw: Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+): UserRecord {
+  const mobile = String(raw.mobile || raw.phone || '');
+  const walletBalance = Number(raw.walletBalance ?? raw.balance ?? 0);
   return {
     uid,
     name: String(raw.name || 'iPay User'),
-    mobile: String(raw.mobile || ''),
+    phone: String(raw.phone || mobile),
+    mobile,
     email: String(raw.email || ''),
     password: String(raw.password || ''),
     mobileVerified: Boolean(raw.mobileVerified),
     role: raw.role === 'admin' ? 'admin' : 'user',
     sellingEnabled: raw.sellingEnabled !== false,
-    walletBalance: Number(raw.walletBalance || 0),
+    balance: walletBalance,
+    walletBalance,
     bonusReceived: Number(raw.bonusReceived || 0),
     frozenBalance: Number(raw.frozenBalance || 0),
     appealHoldBalance: Number(raw.appealHoldBalance || 0),
@@ -248,7 +279,7 @@ function normalizeUserRecord(uid: string, raw: Partial<Omit<UserRecord, 'uid'>>)
     referralCode: String(raw.referralCode || ''),
     referredBy: String(raw.referredBy || ''),
     status: raw.status === 'blocked' ? 'blocked' : 'active',
-    createdAt: Number(raw.createdAt || 0),
+    createdAt: parseTimestampMs(raw.createdAt),
   };
 }
 
@@ -1107,6 +1138,126 @@ function saveUserToLocalStore(
   return { uid, ...newUserBody };
 }
 
+function mapFirebaseAuthError(err: unknown, fallback: string): string {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const message = err instanceof Error ? err.message : String(err || '');
+
+  if (code.includes('email-already-in-use')) {
+    return 'An account with this mobile number already exists.';
+  }
+  if (code.includes('invalid-email')) {
+    return 'Please enter a valid mobile number or email address.';
+  }
+  if (code.includes('weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (
+    code.includes('invalid-credential') ||
+    code.includes('wrong-password') ||
+    code.includes('user-not-found')
+  ) {
+    return 'Invalid mobile number or password.';
+  }
+  if (code.includes('too-many-requests')) {
+    return 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (code.includes('operation-not-allowed')) {
+    return 'Email/Password sign-in is disabled in Firebase Authentication.';
+  }
+  if (code.includes('network-request-failed') || message.includes('FIREBASE_AUTH_TIMEOUT')) {
+    return 'Network error while connecting to authentication service. Please try again.';
+  }
+  return getReadableFirebaseError(err, fallback);
+}
+
+export async function ensureAdminFirebaseAuth(): Promise<void> {
+  const auth = getFirebaseAuth();
+  await waitForAuthReady();
+  const adminEmail = `${ADMIN_MOBILE}@ipay.com`;
+
+  if (auth.currentUser?.email?.toLowerCase() === adminEmail.toLowerCase()) {
+    return;
+  }
+
+  try {
+    await withAuthTimeout(signInWithEmailAndPassword(auth, adminEmail, ADMIN_PASSWORD), 8000);
+    return;
+  } catch (signInErr) {
+    const code = String((signInErr as { code?: unknown })?.code || '').toLowerCase();
+    if (
+      code.includes('user-not-found') ||
+      code.includes('invalid-credential') ||
+      code.includes('wrong-password')
+    ) {
+      try {
+        const cred = await withAuthTimeout(
+          createUserWithEmailAndPassword(auth, adminEmail, ADMIN_PASSWORD),
+          8000
+        );
+        await updateProfile(cred.user, { displayName: 'iPay Admin' }).catch(() => {});
+        return;
+      } catch (createErr) {
+        const createCode = String((createErr as { code?: unknown })?.code || '').toLowerCase();
+        if (createCode.includes('email-already-in-use')) {
+          throw new Error(
+            'Admin authentication credentials mismatch in Firebase Auth. Please verify the admin account password.'
+          );
+        }
+        throw new Error(mapFirebaseAuthError(createErr, 'Unable to initialize admin session.'));
+      }
+    }
+    throw new Error(mapFirebaseAuthError(signInErr, 'Unable to authenticate admin session.'));
+  }
+}
+
+export function subscribeAllUsersRealtime(
+  onUsers: (users: UserRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const unsub = onSnapshot(
+    collection(firestoreDb, 'users'),
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) =>
+          normalizeUserRecord(
+            docSnap.id,
+            docSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+              phone?: unknown;
+              balance?: unknown;
+            }
+          )
+        )
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      const store = readLocalStore();
+      for (const u of list) {
+        const { uid, ...rest } = u;
+        store.users[uid] = rest;
+      }
+      writeLocalStore(store);
+      onUsers(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore users snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync users from Firestore.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  };
+}
+
 export async function registerUser(input: {
   name: string;
   mobile: string;
@@ -1133,81 +1284,36 @@ export async function registerUser(input: {
     throw new Error('Password must be at least 6 characters long.');
   }
 
-  const db = getRealtimeDb();
-  let rtdbAllUsers: Record<string, Omit<UserRecord, 'uid'>> | null = null;
+  // Always authenticate via mobile@ipay.com so Sign In with Mobile + Password works across devices
+  const authEmail = `${mobile}@ipay.com`;
+  const auth = getFirebaseAuth();
 
-  // Check duplicate mobile/email in database before creating Firebase Auth account
-  if (!db) {
-    const store = readLocalStore();
-    const existing = Object.values(store.users).find(
-      (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
-    );
-    if (existing) {
-      throw new Error('An account with this mobile number or email already exists.');
-    }
-  } else {
-    try {
-      const usersSnap = await withRtdbTimeout(get(ref(db, 'users')));
-      rtdbAllUsers = usersSnap.exists()
-        ? (usersSnap.val() as Record<string, Omit<UserRecord, 'uid'>>)
-        : {};
-      const duplicate = Object.values(rtdbAllUsers).find(
-        (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
-      );
-      if (duplicate) {
-        throw new Error('An account with this mobile number or email already exists.');
-      }
-    } catch (err) {
-      if (shouldFallbackToLocalStore(err)) {
-        markRealtimeDbOfflineFallback();
-        const store = readLocalStore();
-        const existing = Object.values(store.users).find(
-          (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
-        );
-        if (existing) {
-          throw new Error('An account with this mobile number or email already exists.');
-        }
-      } else {
-        throw err;
-      }
-    }
-  }
-
-  // Create Firebase Email/Password Auth user directly (fallback to mobile@ipay.com when email omitted)
-  const authEmail = email || `${mobile}@ipay.com`;
-  let firebaseUid: string | null = null;
+  let cred;
   try {
-    const auth = getFirebaseAuth();
-    const cred = await withAuthTimeout(
+    cred = await withAuthTimeout(
       createUserWithEmailAndPassword(auth, authEmail, input.password),
-      5000
+      10000
     );
-    firebaseUid = cred.user.uid;
     await updateProfile(cred.user, { displayName: name }).catch(() => {});
   } catch (err) {
-    const code = String((err as { code?: unknown })?.code || '').toLowerCase();
-    if (code.includes('email-already-in-use')) {
-      throw new Error('An account with this mobile number or email already exists.');
-    }
-    if (code.includes('invalid-email')) {
-      throw new Error('Please enter a valid email address.');
-    }
-    if (code.includes('weak-password')) {
-      throw new Error('Password must be at least 6 characters long.');
-    }
-    // Gracefully continue if Email/Password provider is not enabled yet or blocked in preview
+    throw new Error(mapFirebaseAuthError(err, 'Unable to create your authentication account.'));
   }
 
+  const uid = cred.user.uid;
   const now = Date.now();
   const hashedPassword = await hashPassword(input.password);
   const referralCode = generateReferralCode(name);
-  const newUserBody: Omit<UserRecord, 'uid'> = {
+
+  const firestoreUserDoc = {
+    uid,
     name,
+    phone: mobile,
     mobile,
     email,
     password: hashedPassword,
-    role: 'user',
+    role: 'user' as const,
     sellingEnabled: true,
+    balance: NEW_USER_BONUS_INR,
     walletBalance: NEW_USER_BONUS_INR,
     bonusReceived: NEW_USER_BONUS_INR,
     frozenBalance: 0,
@@ -1215,47 +1321,57 @@ export async function registerUser(input: {
     totalCommission: 0,
     referralCode,
     referredBy,
-    status: 'active',
+    status: 'active' as const,
     createdAt: now,
   };
 
-  const activeDb = getRealtimeDb();
-  if (!activeDb) {
-    const uid = firebaseUid || generateId('U');
-    return saveUserToLocalStore(uid, newUserBody, now);
-  }
-
+  const firestoreDb = getFirestoreDb();
   try {
-    let uid = firebaseUid;
-    if (!uid) {
-      const newUserRef = push(ref(activeDb, 'users'));
-      uid = newUserRef.key;
-    }
-    if (!uid) throw new Error('Could not generate user ID.');
-
-    await withRtdbTimeout(set(ref(activeDb, `users/${uid}`), newUserBody));
-
-    await appendTransactionRtdb(activeDb, {
-      uid,
-      type: 'welcome_bonus',
-      title: NEW_USER_BONUS_TITLE,
-      amount: NEW_USER_BONUS_INR,
-      balanceAfter: NEW_USER_BONUS_INR,
-      createdAt: now,
-      tokenKind: 'bonus',
-    });
-
-    await syncReferralOnRegisterRtdb(activeDb, uid, newUserBody, rtdbAllUsers || {});
-
-    return { uid, ...newUserBody };
+    await setDoc(doc(firestoreDb, 'users', uid), firestoreUserDoc);
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      const uid = firebaseUid || generateId('U');
-      return saveUserToLocalStore(uid, newUserBody, now);
+    // Roll back orphaned Auth user so the user can retry registration cleanly
+    await cred.user.delete().catch(() => {});
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
     }
-    throw err;
+    throw new Error(
+      getReadableFirebaseError(
+        err,
+        'Account authentication succeeded, but saving your profile to the database failed. Please try again.'
+      )
+    );
   }
+
+  // Best-effort referral code lookup entry
+  await setDoc(doc(firestoreDb, 'referralCodes', referralCode), {
+    ownerUid: uid,
+    createdAt: now,
+  }).catch(() => {});
+
+  const { uid: _omitUid, ...newUserBody } = firestoreUserDoc;
+  void _omitUid;
+
+  // Keep local wallet cache & RTDB (if configured) updated after Firestore write succeeds
+  const createdUser = saveUserToLocalStore(uid, newUserBody, now);
+  const activeRtdb = getRealtimeDb();
+  if (activeRtdb) {
+    try {
+      await withRtdbTimeout(set(ref(activeRtdb, `users/${uid}`), newUserBody));
+      await appendTransactionRtdb(activeRtdb, {
+        uid,
+        type: 'welcome_bonus',
+        title: NEW_USER_BONUS_TITLE,
+        amount: NEW_USER_BONUS_INR,
+        balanceAfter: NEW_USER_BONUS_INR,
+        createdAt: now,
+        tokenKind: 'bonus',
+      });
+    } catch {
+      // Primary persistence is Firestore; ignore optional RTDB sync errors
+    }
+  }
+
+  return createdUser;
 }
 
 export async function loginUser(mobileInput: string, password: string): Promise<UserRecord> {
@@ -1267,70 +1383,57 @@ export async function loginUser(mobileInput: string, password: string): Promise<
   // Single fixed Admin account auto-routing
   if (cleanMobile === ADMIN_MOBILE) {
     if (password === ADMIN_PASSWORD) {
+      await ensureAdminFirebaseAuth();
       return buildFixedAdminUser();
     }
     throw new Error('Invalid mobile number or password.');
   }
 
-  let matchedUid: string | null = null;
-  let matchedUser: Omit<UserRecord, 'uid'> | null = null;
+  const auth = getFirebaseAuth();
+  const authEmail = `${cleanMobile}@ipay.com`;
 
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    for (const [uid, user] of Object.entries(store.users)) {
-      if (user && user.mobile === cleanMobile) {
-        matchedUid = uid;
-        matchedUser = user;
-        break;
-      }
+  let uid: string;
+  try {
+    const cred = await withAuthTimeout(
+      signInWithEmailAndPassword(auth, authEmail, password),
+      10000
+    );
+    uid = cred.user.uid;
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err, 'Invalid mobile number or password.'));
+  }
+
+  const firestoreDb = getFirestoreDb();
+  let userSnap;
+  try {
+    userSnap = await getDoc(doc(firestoreDb, 'users', uid));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
     }
-  } else {
-    try {
-      const snap = await withRtdbTimeout(get(ref(db, 'users')));
-      if (snap.exists()) {
-        const allUsers = snap.val() as Record<string, Omit<UserRecord, 'uid'>>;
-        for (const [uid, user] of Object.entries(allUsers || {})) {
-          if (user && user.mobile === cleanMobile) {
-            matchedUid = uid;
-            matchedUser = user;
-            break;
-          }
-        }
-      }
-    } catch (err) {
-      if (shouldFallbackToLocalStore(err)) {
-        markRealtimeDbOfflineFallback();
-        return loginUser(mobileInput, password);
-      }
-      throw err;
-    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to load user profile from database.'));
   }
 
-  if (!matchedUid || !matchedUser) {
-    throw new Error('Invalid mobile number or password.');
+  if (!userSnap.exists()) {
+    throw new Error('User profile not found in database. Please create a new account.');
   }
 
-  const ok = await verifyPassword(password, matchedUser.password);
-  if (!ok) {
-    throw new Error('Invalid mobile number or password.');
-  }
+  const userRecord = normalizeUserRecord(
+    uid,
+    userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+  );
 
-  if (matchedUser.status === 'blocked') {
+  if (userRecord.status === 'blocked') {
     throw new Error('Your account has been blocked by the administrator.');
   }
 
-  const authEmail = (matchedUser.email || '').trim().toLowerCase() || `${cleanMobile}@ipay.com`;
-  try {
-    await withAuthTimeout(
-      signInWithEmailAndPassword(getFirebaseAuth(), authEmail, password),
-      3000
-    );
-  } catch {
-    // Keep database login smooth if Auth provider is disabled or password predates Firebase Auth
-  }
+  const store = readLocalStore();
+  const { uid: _omitUid, ...rest } = userRecord;
+  void _omitUid;
+  store.users[uid] = rest;
+  writeLocalStore(store);
 
-  return normalizeUserRecord(matchedUid, matchedUser);
+  return userRecord;
 }
 
 export async function getUserById(uid: string): Promise<UserRecord | null> {
@@ -1338,93 +1441,123 @@ export async function getUserById(uid: string): Promise<UserRecord | null> {
   if (uid === ADMIN_UID) {
     return buildFixedAdminUser();
   }
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const user = store.users[uid];
-    return user ? normalizeUserRecord(uid, user) : null;
-  }
 
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   try {
-    const snap = await withRtdbTimeout(get(ref(db, `users/${uid}`)));
+    const snap = await getDoc(doc(firestoreDb, 'users', uid));
     if (!snap.exists()) return null;
-    const user = snap.val() as Omit<UserRecord, 'uid'>;
-    return normalizeUserRecord(uid, user);
+    const userRecord = normalizeUserRecord(
+      uid,
+      snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    const store = readLocalStore();
+    const { uid: _omitUid, ...rest } = userRecord;
+    void _omitUid;
+    store.users[uid] = rest;
+    writeLocalStore(store);
+    return userRecord;
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getUserById(uid);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Failed to load user profile from Firestore.'));
   }
 }
 
 export async function getAllUsers(): Promise<UserRecord[]> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    return Object.entries(store.users)
-      .filter(([, u]) => Boolean(u && typeof u === 'object'))
-      .map(([uid, u]) => normalizeUserRecord(uid, u))
-      .sort((a, b) => b.createdAt - a.createdAt);
-  }
-
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   try {
-    const snap = await withRtdbTimeout(get(ref(db, 'users')));
-    if (!snap.exists()) return [];
-    const val = snap.val() as Record<string, Omit<UserRecord, 'uid'>>;
-    return Object.entries(val || {})
-      .filter(([, u]) => Boolean(u && typeof u === 'object'))
-      .map(([uid, u]) => normalizeUserRecord(uid, u))
+    const snap = await getDocs(collection(firestoreDb, 'users'));
+    const list = snap.docs
+      .map((docSnap) =>
+        normalizeUserRecord(
+          docSnap.id,
+          docSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+            phone?: unknown;
+            balance?: unknown;
+          }
+        )
+      )
       .sort((a, b) => b.createdAt - a.createdAt);
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getAllUsers();
+
+    const store = readLocalStore();
+    for (const u of list) {
+      const { uid, ...rest } = u;
+      store.users[uid] = rest;
     }
-    throw err;
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to fetch users from Firestore.'));
   }
 }
 
 export async function toggleUserStatus(uid: string, nextStatus: UserStatus): Promise<void> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    if (!store.users[uid]) throw new Error('User not found.');
-    store.users[uid].status = nextStatus;
-    writeLocalStore(store);
-    return;
-  }
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const userRef = doc(firestoreDb, 'users', uid);
 
   try {
-    await withRtdbTimeout(update(ref(db, `users/${uid}`), { status: nextStatus }));
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return toggleUserStatus(uid, nextStatus);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('User not found in database.');
     }
-    throw err;
+    const existing = normalizeUserRecord(
+      uid,
+      snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await updateDoc(userRef, {
+      status: nextStatus,
+      phone: existing.phone || existing.mobile,
+      balance: existing.walletBalance,
+    });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user status.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].status = nextStatus;
+    writeLocalStore(store);
   }
 }
 
 export async function updateUserRole(uid: string, role: UserRole): Promise<void> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    if (!store.users[uid]) throw new Error('User not found.');
-    store.users[uid].role = role;
-    writeLocalStore(store);
-    return;
-  }
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const userRef = doc(firestoreDb, 'users', uid);
 
   try {
-    await withRtdbTimeout(update(ref(db, `users/${uid}`), { role }));
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) throw new Error('User not found.');
+    const existing = normalizeUserRecord(
+      uid,
+      snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await updateDoc(userRef, {
+      role,
+      phone: existing.phone || existing.mobile,
+      balance: existing.walletBalance,
+    });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return updateUserRole(uid, role);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user role.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].role = role;
+    writeLocalStore(store);
   }
 }
 
@@ -1445,15 +1578,23 @@ export async function adminUpdateUserBalance(
     throw new Error('Please enter a valid amount.');
   }
 
+  await ensureAdminFirebaseAuth();
   const now = Date.now();
   const reason = (input.reason || '').trim();
-  const db = getRealtimeDb();
+  const firestoreDb = getFirestoreDb();
+  const userRef = doc(firestoreDb, 'users', uid);
 
-  if (!db) {
-    const store = readLocalStore();
-    const user = store.users[uid];
-    if (!user) throw new Error('User not found.');
-    const prevBalance = Number(user.walletBalance || 0);
+  let updatedUser: UserRecord;
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('User not found in database.');
+    }
+    const existing = normalizeUserRecord(
+      uid,
+      snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    const prevBalance = Number(existing.walletBalance || 0);
     let nextBalance = prevBalance;
     let txType: TransactionType = 'admin_set';
     let txDelta = 0;
@@ -1475,7 +1616,22 @@ export async function adminUpdateUserBalance(
       txDelta = Math.round((amount - prevBalance) * 100) / 100;
     }
 
-    user.walletBalance = nextBalance;
+    await updateDoc(userRef, {
+      balance: nextBalance,
+      walletBalance: nextBalance,
+      phone: existing.phone || existing.mobile,
+    });
+
+    updatedUser = {
+      ...existing,
+      balance: nextBalance,
+      walletBalance: nextBalance,
+    };
+
+    const store = readLocalStore();
+    const { uid: _omitUid, ...rest } = updatedUser;
+    void _omitUid;
+    store.users[uid] = rest;
     appendTransactionLocal(store, {
       uid,
       type: txType,
@@ -1493,106 +1649,56 @@ export async function adminUpdateUserBalance(
       ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
     });
     writeLocalStore(store);
-    return normalizeUserRecord(uid, user);
-  }
-
-  try {
-    const userRef = ref(db, `users/${uid}`);
-    const snap = await withRtdbTimeout(get(userRef));
-    if (!snap.exists()) throw new Error('User not found.');
-    const userData = snap.val() as Omit<UserRecord, 'uid'>;
-    const prevBalance = Number(userData.walletBalance || 0);
-    let nextBalance = prevBalance;
-    let txType: TransactionType = 'admin_set';
-    let txDelta = 0;
-
-    if (input.mode === 'add') {
-      nextBalance = Math.round((prevBalance + amount) * 100) / 100;
-      txType = 'admin_credit';
-      txDelta = amount;
-    } else if (input.mode === 'deduct') {
-      if (amount > prevBalance) {
-        throw new Error('Deduction amount exceeds user available wallet balance.');
-      }
-      nextBalance = Math.round((prevBalance - amount) * 100) / 100;
-      txType = 'admin_debit';
-      txDelta = -amount;
-    } else {
-      nextBalance = amount;
-      txType = 'admin_set';
-      txDelta = Math.round((amount - prevBalance) * 100) / 100;
-    }
-
-    await withRtdbTimeout(update(userRef, { walletBalance: nextBalance }));
-    await appendTransactionRtdb(db, {
-      uid,
-      type: txType,
-      title:
-        reason ||
-        (input.mode === 'add'
-          ? 'Admin Wallet Credit'
-          : input.mode === 'deduct'
-            ? 'Admin Wallet Deduction'
-            : 'Admin Balance Adjustment'),
-      amount: txDelta,
-      balanceAfter: nextBalance,
-      note: reason || undefined,
-      createdAt: now,
-      ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
-    });
-
-    return normalizeUserRecord(uid, { ...userData, walletBalance: nextBalance });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return adminUpdateUserBalance(uid, input, actorRole);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to update user balance.'));
   }
+
+  return updatedUser;
 }
 
 export async function toggleUserSelling(uid: string, enabled: boolean): Promise<void> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    if (!store.users[uid]) throw new Error('User not found.');
-    store.users[uid].sellingEnabled = enabled;
-    writeLocalStore(store);
-    return;
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    await updateDoc(doc(firestoreDb, 'users', uid), { sellingEnabled: enabled });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to update selling status.'));
   }
 
-  try {
-    await withRtdbTimeout(update(ref(db, `users/${uid}`), { sellingEnabled: enabled }));
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return toggleUserSelling(uid, enabled);
-    }
-    throw err;
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].sellingEnabled = enabled;
+    writeLocalStore(store);
   }
 }
 
 export async function updateUserProfileName(uid: string, name: string): Promise<string> {
   const clean = name.trim();
   if (clean.length < 2) throw new Error('Name must be at least 2 characters.');
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    if (!store.users[uid]) throw new Error('User not found.');
+
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    await updateDoc(doc(firestoreDb, 'users', uid), { name: clean });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to update profile name.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
     store.users[uid].name = clean;
     writeLocalStore(store);
-    return clean;
   }
-  try {
-    await withRtdbTimeout(update(ref(db, `users/${uid}`), { name: clean }));
-    return clean;
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return updateUserProfileName(uid, name);
-    }
-    throw err;
-  }
+  return clean;
 }
 
 export async function getBankAccount(uid: string): Promise<BankAccount | null> {
@@ -4460,7 +4566,16 @@ export async function getTeamSummary(user: UserRecord): Promise<TeamSummary> {
     };
   }
 
-  const [allUsers, allOrders] = await Promise.all([getAllUsers(), getAllOrders()]);
+  let allUsers: UserRecord[] = [];
+  try {
+    allUsers = await getAllUsers();
+  } catch {
+    const store = readLocalStore();
+    allUsers = Object.entries(store.users)
+      .filter(([, u]) => Boolean(u && typeof u === 'object'))
+      .map(([uid, u]) => normalizeUserRecord(uid, u));
+  }
+  const allOrders = await getAllOrders();
 
   // Referral commission applies strictly on completed BUY orders only
   const completedBuyOrdersByUid = new Map<string, number>();

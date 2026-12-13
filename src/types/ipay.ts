@@ -30,12 +30,14 @@ export type AppealStatus = 'open' | 'resolved_buyer' | 'resolved_seller';
 export interface UserRecord {
   uid: string;
   name: string;
+  phone?: string;
   mobile: string;
   email: string;
   password: string;
   mobileVerified?: boolean;
   role?: UserRole;
   sellingEnabled?: boolean;
+  balance?: number;
   walletBalance: number;
   bonusReceived?: number;
   frozenBalance?: number;

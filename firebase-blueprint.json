@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered iPay user profile and wallet state stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "User full name."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 15,
+          "description": "10-digit Indian mobile number."
+        },
+        "mobile": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 15,
+          "description": "10-digit Indian mobile number."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "User email or internal mobile@ipay.com auth identifier."
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional hashed password reference."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "User role."
+        },
+        "sellingEnabled": {
+          "type": "boolean",
+          "description": "Whether user selling is active."
+        },
+        "balance": {
+          "type": "number",
+          "description": "Current INR wallet balance mirror."
+        },
+        "walletBalance": {
+          "type": "number",
+          "description": "Current INR wallet balance."
+        },
+        "bonusReceived": {
+          "type": "number",
+          "description": "Welcome bonus credited."
+        },
+        "frozenBalance": {
+          "type": "number",
+          "description": "Reserved sell order balance."
+        },
+        "appealHoldBalance": {
+          "type": "number",
+          "description": "Balance held under dispute."
+        },
+        "totalCommission": {
+          "type": "number",
+          "description": "Total earned referral commission."
+        },
+        "referralCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "description": "Unique referral code for inviting users."
+        },
+        "referredBy": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional referral code used at registration."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "blocked"],
+          "description": "Account status."
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Unix epoch timestamp in milliseconds."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "phone",
+        "mobile",
+        "email",
+        "role",
+        "balance",
+        "walletBalance",
+        "referralCode",
+        "referredBy",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ReferralCodeLookup": {
+      "title": "ReferralCodeLookup",
+      "description": "Non-PII referral code ownership mapping.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "number"
+        }
+      },
+      "required": ["ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profile documents keyed by Firebase Auth UID."
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeLookup" },
+      "description": "Publicly resolvable referral code to ownerUid index."
+    }
+  }
+}

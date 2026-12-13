@@ -10,8 +10,10 @@ import {
   Ticket,
   Info,
   Mail,
+  AlertCircle,
 } from 'lucide-react';
 import { ADMIN_MOBILE, loginUser, registerUser } from '../lib/database';
+import { getReadableFirebaseError } from '../lib/firebase';
 import type { UserRecord } from '../types/ipay';
 import { useToast } from './Toast';
 
@@ -27,6 +29,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showForgotHelp, setShowForgotHelp] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Sign In state
   const [loginMobile, setLoginMobile] = useState('');
@@ -56,6 +59,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAuthError(null);
     setLoading(true);
     try {
       const user = await loginUser(loginMobile, loginPassword);
@@ -66,7 +70,9 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
       }
       onSuccess(user);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to sign in.', 'error');
+      const msg = getReadableFirebaseError(err, 'Unable to sign in.');
+      setAuthError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -74,8 +80,11 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAuthError(null);
     if (cleanRegMobile === ADMIN_MOBILE) {
-      showToast('This mobile number is reserved', 'error');
+      const msg = 'This mobile number is reserved';
+      setAuthError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -91,7 +100,9 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
       showToast('Account created! +88 INR Welcome Bonus credited.', 'success');
       onSuccess(user);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Registration failed.', 'error');
+      const msg = getReadableFirebaseError(err, 'Registration failed. Unable to save account.');
+      setAuthError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -131,6 +142,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
               onClick={() => {
                 setMode('login');
                 setShowForgotHelp(false);
+                setAuthError(null);
               }}
               className={`min-h-[42px] rounded-full text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
                 mode === 'login'
@@ -145,6 +157,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
               onClick={() => {
                 setMode('register');
                 setShowForgotHelp(false);
+                setAuthError(null);
               }}
               className={`min-h-[42px] rounded-full text-sm font-bold transition-all whitespace-nowrap cursor-pointer ${
                 mode === 'register'
@@ -155,6 +168,16 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
               Create Account
             </button>
           </div>
+
+          {authError && (
+            <div
+              role="alert"
+              className="mb-4 rounded-2xl bg-rose-500/12 border border-rose-400/35 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-rose-200 leading-relaxed"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{authError}</span>
+            </div>
+          )}
 
           {mode === 'login' ? (
             <form onSubmit={handleLogin} className="space-y-4">

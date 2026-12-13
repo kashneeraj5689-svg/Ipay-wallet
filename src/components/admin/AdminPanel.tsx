@@ -27,6 +27,7 @@ import type {
 import {
   DEFAULT_SETTINGS,
   DEFAULT_USDT_DEPOSIT_CONFIG,
+  ensureAdminFirebaseAuth,
   getAllAppeals,
   getAllBankAccounts,
   getAllMarketOrders,
@@ -36,12 +37,9 @@ import {
   getSettings,
   getUsdtDepositConfig,
   subscribeAdminRealtimeData,
+  subscribeAllUsersRealtime,
 } from '../../lib/database';
-import {
-  markRealtimeDbOfflineFallback,
-  RTDB_TIMEOUT_MS,
-  withRtdbTimeout,
-} from '../../lib/firebase';
+import { getReadableFirebaseError } from '../../lib/firebase';
 import { AdminOverview } from './AdminOverview';
 import { AdminOrders } from './AdminOrders';
 import { AdminUsdtOrders } from './AdminUsdtOrders';
@@ -73,6 +71,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const actorRole: UserRole = 'admin';
 
   const fetchAllAdminCollections = useCallback(async () => {
+    await ensureAdminFirebaseAuth();
     const [
       allUsers,
       allOrders,
@@ -109,18 +108,11 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
         setLoading(true);
       }
       try {
-        try {
-          await withRtdbTimeout(fetchAllAdminCollections(), RTDB_TIMEOUT_MS * 2);
-        } catch (timeoutErr) {
-          markRealtimeDbOfflineFallback();
-          await fetchAllAdminCollections();
-          if (!silent && timeoutErr instanceof Error && !timeoutErr.message.includes('RTDB_TIMEOUT')) {
-            showToast(timeoutErr.message, 'info');
-          }
-        }
+        await fetchAllAdminCollections();
       } catch (err) {
+        const msg = getReadableFirebaseError(err, 'Failed to load admin data from Firestore.');
         if (!silent) {
-          showToast(err instanceof Error ? err.message : 'Failed to load admin data.', 'error');
+          showToast(msg, 'error');
         }
       } finally {
         if (!silent) {
@@ -132,14 +124,52 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   );
 
   useEffect(() => {
-    void fetchAdminData(false);
-    const unsubscribe = subscribeAdminRealtimeData(() => {
+    let active = true;
+    let unsubFirestoreUsers: (() => void) | null = null;
+    const unsubOtherCollections = subscribeAdminRealtimeData(() => {
       void fetchAdminData(true);
     });
-    return () => {
-      unsubscribe();
+
+    const startSync = async () => {
+      setLoading(true);
+      try {
+        await ensureAdminFirebaseAuth();
+        if (!active) return;
+
+        unsubFirestoreUsers = subscribeAllUsersRealtime(
+          (freshUsers) => {
+            if (!active) return;
+            setUsers(Array.isArray(freshUsers) ? freshUsers : []);
+          },
+          (err) => {
+            if (!active) return;
+            showToast(err.message, 'error');
+          }
+        );
+
+        await fetchAllAdminCollections();
+      } catch (err) {
+        if (active) {
+          showToast(
+            getReadableFirebaseError(err, 'Failed to sync users from Firestore.'),
+            'error'
+          );
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
     };
-  }, [fetchAdminData]);
+
+    void startSync();
+
+    return () => {
+      active = false;
+      unsubOtherCollections();
+      unsubFirestoreUsers?.();
+    };
+  }, [fetchAdminData, fetchAllAdminCollections, showToast]);
 
   const pendingCount = orders.filter(
     (o) => o.status === 'pending' || o.status === 'payment_submitted'

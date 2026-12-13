@@ -8,7 +8,9 @@ import { ToastProvider, useToast } from './components/Toast';
 import { MobileApp } from './components/MobileApp';
 import { AdminPanel } from './components/admin/AdminPanel';
 import { ApkDownloadGate } from './components/ApkDownloadGate';
+import { signOut } from 'firebase/auth';
 import { ADMIN_UID, saveCachedSessionUser } from './lib/database';
+import { getFirebaseAuth } from './lib/firebase';
 
 const SESSION_UID_KEY = 'ipay_user_uid_v1';
 const APP_FLAG_KEY = 'is_ipay_app';
@@ -77,6 +79,7 @@ function AppContent() {
       // ignore storage errors
     }
     saveCachedSessionUser(null);
+    signOut(getFirebaseAuth()).catch(() => {});
     setIsAdminSession(false);
     showToast('Signed out successfully', 'info');
     window.scrollTo({ top: 0 });

@@ -1,0 +1,141 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == '9000900090@ipay.com' ||
+        (request.auth.token.email == 'kashneeraj5689@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidUserPayload(data) {
+      return data.keys().hasAll([
+        'uid',
+        'name',
+        'phone',
+        'mobile',
+        'email',
+        'role',
+        'balance',
+        'walletBalance',
+        'referralCode',
+        'referredBy',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'name',
+        'phone',
+        'mobile',
+        'email',
+        'password',
+        'role',
+        'sellingEnabled',
+        'balance',
+        'walletBalance',
+        'bonusReceived',
+        'frozenBalance',
+        'appealHoldBalance',
+        'totalCommission',
+        'referralCode',
+        'referredBy',
+        'status',
+        'createdAt'
+      ]) &&
+      data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+      data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 15 &&
+      data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15 &&
+      data.email is string && data.email.size() <= 160 &&
+      (!('password' in data) || (data.password is string && data.password.size() <= 128)) &&
+      data.role is string && data.role in ['user', 'admin'] &&
+      (!('sellingEnabled' in data) || data.sellingEnabled is bool) &&
+      data.balance is number && data.balance >= 0 && data.balance <= 100000000 &&
+      data.walletBalance is number && data.walletBalance >= 0 && data.walletBalance <= 100000000 &&
+      (!('bonusReceived' in data) || (data.bonusReceived is number && data.bonusReceived >= 0 && data.bonusReceived <= 10000)) &&
+      (!('frozenBalance' in data) || (data.frozenBalance is number && data.frozenBalance >= 0 && data.frozenBalance <= 100000000)) &&
+      (!('appealHoldBalance' in data) || (data.appealHoldBalance is number && data.appealHoldBalance >= 0 && data.appealHoldBalance <= 100000000)) &&
+      (!('totalCommission' in data) || (data.totalCommission is number && data.totalCommission >= 0 && data.totalCommission <= 100000000)) &&
+      data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 32 &&
+      data.referredBy is string && data.referredBy.size() <= 32 &&
+      data.status is string && data.status in ['active', 'blocked'] &&
+      data.createdAt is number && data.createdAt > 0;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPayload(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().role == 'user' &&
+        incoming().status == 'active' &&
+        incoming().walletBalance <= 100 &&
+        incoming().balance <= 100;
+      allow update: if isValidId(userId) && isValidUserPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled']) &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().walletBalance == existing().walletBalance &&
+          incoming().balance == existing().balance &&
+          incoming().createdAt == existing().createdAt
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /referralCodes/{code} {
+      allow get: if isValidId(code) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(code) && isSignedIn() &&
+        incoming().keys().hasAll(['ownerUid', 'createdAt']) &&
+        incoming().keys().hasOnly(['ownerUid', 'createdAt']) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt is number && incoming().createdAt > 0;
+      allow update, delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+  }
+}
