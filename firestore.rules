@@ -57,10 +57,12 @@ service cloud.firestore {
         'mobile',
         'email',
         'password',
+        'mobileVerified',
         'role',
         'sellingEnabled',
         'balance',
         'walletBalance',
+        'usdtBalance',
         'bonusReceived',
         'frozenBalance',
         'appealHoldBalance',
@@ -76,10 +78,12 @@ service cloud.firestore {
       data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15 &&
       data.email is string && data.email.size() <= 160 &&
       (!('password' in data) || (data.password is string && data.password.size() <= 128)) &&
+      (!('mobileVerified' in data) || data.mobileVerified is bool) &&
       data.role is string && data.role in ['user', 'admin'] &&
       (!('sellingEnabled' in data) || data.sellingEnabled is bool) &&
       data.balance is number && data.balance >= 0 && data.balance <= 100000000 &&
       data.walletBalance is number && data.walletBalance >= 0 && data.walletBalance <= 100000000 &&
+      (!('usdtBalance' in data) || (data.usdtBalance is number && data.usdtBalance >= 0 && data.usdtBalance <= 100000000)) &&
       (!('bonusReceived' in data) || (data.bonusReceived is number && data.bonusReceived >= 0 && data.bonusReceived <= 10000)) &&
       (!('frozenBalance' in data) || (data.frozenBalance is number && data.frozenBalance >= 0 && data.frozenBalance <= 100000000)) &&
       (!('appealHoldBalance' in data) || (data.appealHoldBalance is number && data.appealHoldBalance >= 0 && data.appealHoldBalance <= 100000000)) &&
@@ -87,6 +91,306 @@ service cloud.firestore {
       data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 32 &&
       data.referredBy is string && data.referredBy.size() <= 32 &&
       data.status is string && data.status in ['active', 'blocked'] &&
+      data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidOrderPayload(data) {
+      return data.keys().hasAll([
+        'uid',
+        'userName',
+        'userMobile',
+        'type',
+        'amount',
+        'commissionRate',
+        'commissionAmount',
+        'totalPayout',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'orderId',
+        'uid',
+        'userName',
+        'userMobile',
+        'type',
+        'amount',
+        'commissionRate',
+        'commissionAmount',
+        'totalPayout',
+        'utrNumber',
+        'payerUpiId',
+        'proofImageBase64',
+        'paymentScreenshot',
+        'status',
+        'createdAt',
+        'paymentSubmittedAt',
+        'approvedAt',
+        'rejectedAt',
+        'rejectionReason',
+        'marketOrderId',
+        'marketClaimedAt',
+        'isLateSubmission',
+        'lateSubmittedAt',
+        'isEscrowHeld',
+        'sellerUid',
+        'sellerName',
+        'sellerOrderId',
+        'buyerUid',
+        'buyerName',
+        'buyerOrderId',
+        'appealId',
+        'referralCommissionCredited'
+      ]) &&
+      (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+      data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+      data.userMobile is string && data.userMobile.size() <= 20 &&
+      data.type is string && data.type in ['BUY', 'SELL'] &&
+      data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+      data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100 &&
+      data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000000 &&
+      data.totalPayout is number && data.totalPayout >= 0 && data.totalPayout <= 100000000 &&
+      (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 64)) &&
+      (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 128)) &&
+      (!('proofImageBase64' in data) || (data.proofImageBase64 is string && data.proofImageBase64.size() <= 900000)) &&
+      (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 900000)) &&
+      data.status is string && data.status in [
+        'pending',
+        'locked',
+        'pending_payment',
+        'payment_submitted',
+        'under_appeal',
+        'approved',
+        'completed',
+        'rejected',
+        'cancelled',
+        'expired'
+      ] &&
+      data.createdAt is number && data.createdAt > 0 &&
+      (!('paymentSubmittedAt' in data) || data.paymentSubmittedAt is number) &&
+      (!('approvedAt' in data) || data.approvedAt is number) &&
+      (!('rejectedAt' in data) || data.rejectedAt is number) &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+      (!('marketOrderId' in data) || (data.marketOrderId is string && data.marketOrderId.size() <= 128)) &&
+      (!('marketClaimedAt' in data) || data.marketClaimedAt is number) &&
+      (!('isLateSubmission' in data) || data.isLateSubmission is bool) &&
+      (!('lateSubmittedAt' in data) || data.lateSubmittedAt is number) &&
+      (!('isEscrowHeld' in data) || data.isEscrowHeld is bool) &&
+      (!('sellerUid' in data) || (data.sellerUid is string && data.sellerUid.size() <= 128)) &&
+      (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 100)) &&
+      (!('sellerOrderId' in data) || (data.sellerOrderId is string && data.sellerOrderId.size() <= 128)) &&
+      (!('buyerUid' in data) || (data.buyerUid is string && data.buyerUid.size() <= 128)) &&
+      (!('buyerName' in data) || (data.buyerName is string && data.buyerName.size() <= 100)) &&
+      (!('buyerOrderId' in data) || (data.buyerOrderId is string && data.buyerOrderId.size() <= 128)) &&
+      (!('appealId' in data) || (data.appealId is string && data.appealId.size() <= 128)) &&
+      (!('referralCommissionCredited' in data) || data.referralCommissionCredited is bool);
+    }
+
+    function isValidUsdtOrderPayload(data) {
+      return data.keys().hasAll([
+        'userId',
+        'userName',
+        'userMobile',
+        'network',
+        'amountUsdt',
+        'rateInr',
+        'calculatedInr',
+        'txid',
+        'normalizedTxid',
+        'screenshotUrl',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'userId',
+        'userName',
+        'userMobile',
+        'network',
+        'amountUsdt',
+        'rateInr',
+        'calculatedInr',
+        'txid',
+        'normalizedTxid',
+        'screenshotUrl',
+        'status',
+        'rejectionReason',
+        'createdAt',
+        'processedAt',
+        'approvedAt',
+        'rejectedAt'
+      ]) &&
+      (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+      data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+      data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+      data.userMobile is string && data.userMobile.size() <= 20 &&
+      data.network is string && data.network in ['TRC20', 'BEP20'] &&
+      data.amountUsdt is number && data.amountUsdt > 0 && data.amountUsdt <= 10000000 &&
+      data.rateInr is number && data.rateInr > 0 && data.rateInr <= 10000 &&
+      data.calculatedInr is number && data.calculatedInr > 0 && data.calculatedInr <= 100000000 &&
+      data.txid is string && data.txid.size() >= 8 && data.txid.size() <= 200 &&
+      data.normalizedTxid is string && data.normalizedTxid.size() >= 8 && data.normalizedTxid.size() <= 200 &&
+      data.screenshotUrl is string && data.screenshotUrl.size() >= 1 && data.screenshotUrl.size() <= 900000 &&
+      data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+      data.createdAt is number && data.createdAt > 0 &&
+      (!('processedAt' in data) || data.processedAt is number) &&
+      (!('approvedAt' in data) || data.approvedAt is number) &&
+      (!('rejectedAt' in data) || data.rejectedAt is number);
+    }
+
+    function isValidTransactionPayload(data) {
+      return data.keys().hasAll([
+        'uid',
+        'type',
+        'title',
+        'amount',
+        'balanceAfter',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'uid',
+        'type',
+        'title',
+        'message',
+        'status',
+        'amount',
+        'balanceAfter',
+        'orderId',
+        'note',
+        'createdAt'
+      ]) &&
+      (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+      data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.type is string && data.type in [
+        'welcome_bonus',
+        'buy_credit',
+        'sell_lock',
+        'sell_release',
+        'sell_refund',
+        'usdt_credit',
+        'referral_commission',
+        'admin_credit',
+        'admin_debit',
+        'admin_set',
+        'order_approved',
+        'order_rejected'
+      ] &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+      (!('message' in data) || (data.message is string && data.message.size() <= 400)) &&
+      (!('status' in data) || (data.status is string && data.status in ['approved', 'rejected', 'info'])) &&
+      data.amount is number && data.amount >= -100000000 && data.amount <= 100000000 &&
+      data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000 &&
+      (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+      (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+      data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidNotificationPayload(data) {
+      return data.keys().hasAll([
+        'uid',
+        'orderId',
+        'orderKind',
+        'status',
+        'title',
+        'message',
+        'amount',
+        'read',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'uid',
+        'orderId',
+        'orderKind',
+        'status',
+        'title',
+        'message',
+        'amount',
+        'read',
+        'createdAt'
+      ]) &&
+      (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+      data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+      data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+      data.orderKind is string && data.orderKind in ['order', 'usdt'] &&
+      data.status is string && data.status in ['approved', 'rejected', 'info'] &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+      data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+      data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
+      data.read is bool &&
+      data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isValidMarketOrderPayload(data) {
+      return data.keys().hasAll([
+        'amount',
+        'commissionRate',
+        'commissionAmount',
+        'totalReturn',
+        'upiId',
+        'status',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'amount',
+        'commissionRate',
+        'commissionAmount',
+        'totalReturn',
+        'upiId',
+        'upiApp',
+        'qrUrl',
+        'status',
+        'sellerUid',
+        'sellerName',
+        'sellerOrderId',
+        'claimedByUid',
+        'claimedByName',
+        'claimedAt',
+        'paymentSubmittedAt',
+        'utrNumber',
+        'payerUpiId',
+        'proofImageBase64',
+        'paymentScreenshot',
+        'buyerOrderId',
+        'appealId',
+        'createdAt'
+      ]) &&
+      (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
+      data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+      data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100 &&
+      data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000000 &&
+      data.totalReturn is number && data.totalReturn >= 0 && data.totalReturn <= 100000000 &&
+      data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 128 &&
+      (!('upiApp' in data) || (data.upiApp is string && data.upiApp.size() <= 64)) &&
+      (!('qrUrl' in data) || (data.qrUrl is string && data.qrUrl.size() <= 900000)) &&
+      data.status is string && data.status in [
+        'active',
+        'available',
+        'locked',
+        'pending_payment',
+        'claimed',
+        'payment_submitted',
+        'under_appeal',
+        'completed',
+        'cancelled',
+        'cancelled_by_admin'
+      ] &&
+      (!('sellerUid' in data) || (data.sellerUid is string && data.sellerUid.size() <= 128)) &&
+      (!('sellerName' in data) || (data.sellerName is string && data.sellerName.size() <= 100)) &&
+      (!('sellerOrderId' in data) || (data.sellerOrderId is string && data.sellerOrderId.size() <= 128)) &&
+      (!('claimedByUid' in data) || (data.claimedByUid is string && data.claimedByUid.size() <= 128)) &&
+      (!('claimedByName' in data) || (data.claimedByName is string && data.claimedByName.size() <= 100)) &&
+      (!('claimedAt' in data) || data.claimedAt is number) &&
+      (!('paymentSubmittedAt' in data) || data.paymentSubmittedAt is number) &&
+      (!('utrNumber' in data) || (data.utrNumber is string && data.utrNumber.size() <= 64)) &&
+      (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 128)) &&
+      (!('proofImageBase64' in data) || (data.proofImageBase64 is string && data.proofImageBase64.size() <= 900000)) &&
+      (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 900000)) &&
+      (!('buyerOrderId' in data) || (data.buyerOrderId is string && data.buyerOrderId.size() <= 128)) &&
+      (!('appealId' in data) || (data.appealId is string && data.appealId.size() <= 128)) &&
       data.createdAt is number && data.createdAt > 0;
     }
 
@@ -104,16 +408,147 @@ service cloud.firestore {
         isAdmin() ||
         (
           isOwner(userId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled', 'balance', 'walletBalance', 'frozenBalance']) &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&
-          incoming().walletBalance == existing().walletBalance &&
-          incoming().balance == existing().balance &&
-          incoming().createdAt == existing().createdAt
+          incoming().createdAt == existing().createdAt &&
+          incoming().balance == incoming().walletBalance &&
+          (
+            incoming().walletBalance <= existing().walletBalance ||
+            (
+              'frozenBalance' in existing() &&
+              'frozenBalance' in incoming() &&
+              incoming().frozenBalance < existing().frozenBalance &&
+              incoming().walletBalance + incoming().frozenBalance == existing().walletBalance + existing().frozenBalance
+            )
+          )
         )
       );
       allow delete: if false;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          existing().uid == request.auth.uid ||
+          existing().sellerUid == request.auth.uid ||
+          existing().buyerUid == request.auth.uid
+        ))
+      );
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(orderId) && isValidOrderPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().uid == request.auth.uid &&
+          incoming().status in ['pending', 'payment_submitted', 'expired']
+        )
+      );
+      allow update: if isValidId(orderId) && isValidOrderPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().uid == existing().uid &&
+          incoming().type == existing().type &&
+          incoming().amount == existing().amount &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (existing().uid == request.auth.uid && existing().status == 'expired' && incoming().status == 'pending') ||
+            (existing().uid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal', 'cancelled']) ||
+            (existing().sellerUid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal']) ||
+            (existing().type == 'SELL' && existing().status == 'pending' && incoming().status == 'payment_submitted' && incoming().buyerUid == request.auth.uid)
+          )
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /usdtOrders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(orderId) && isValidUsdtOrderPayload(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().userId == request.auth.uid && incoming().status == 'pending')
+      );
+      allow update: if isValidId(orderId) && isAdmin() &&
+        isValidUsdtOrderPayload(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().userId == existing().userId &&
+        incoming().amountUsdt == existing().amountUsdt &&
+        incoming().calculatedInr == existing().calculatedInr;
+      allow delete: if false;
+    }
+
+    match /usedTxids/{txidKey} {
+      allow get: if isValidId(txidKey) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(txidKey) && isSignedIn() &&
+        incoming().keys().hasAll(['txid', 'normalizedTxid', 'orderId', 'userId', 'createdAt']) &&
+        incoming().keys().hasOnly(['txid', 'normalizedTxid', 'orderId', 'userId', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().txid is string && incoming().txid.size() >= 8 && incoming().txid.size() <= 200 &&
+        incoming().normalizedTxid is string && incoming().normalizedTxid.size() >= 8 && incoming().normalizedTxid.size() <= 200 &&
+        incoming().orderId is string && incoming().orderId.size() >= 1 && incoming().orderId.size() <= 128 &&
+        incoming().createdAt is number && incoming().createdAt > 0;
+      allow update, delete: if false;
+    }
+
+    match /transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(txId) && isValidTransactionPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().uid == request.auth.uid &&
+          incoming().type in ['welcome_bonus', 'sell_lock', 'sell_refund']
+        )
+      );
+      allow update, delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(notifId) && isAdmin() && isValidNotificationPayload(incoming());
+      allow update: if isValidId(notifId) && isValidNotificationPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          existing().uid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
+          incoming().read is bool
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /marketOrders/{marketOrderId} {
+      allow get: if isValidId(marketOrderId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(marketOrderId) && isValidMarketOrderPayload(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().sellerUid == request.auth.uid && incoming().status in ['active', 'available'])
+      );
+      allow update: if isValidId(marketOrderId) && isValidMarketOrderPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().amount == existing().amount &&
+          incoming().totalReturn == existing().totalReturn &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            (existing().status in ['active', 'available'] && incoming().status == 'locked' && incoming().claimedByUid == request.auth.uid) ||
+            (existing().status in ['locked', 'pending_payment', 'claimed'] && existing().claimedByUid == request.auth.uid && incoming().status in ['active', 'available', 'payment_submitted', 'completed']) ||
+            (existing().sellerUid == request.auth.uid && existing().status in ['active', 'available', 'payment_submitted'] && incoming().status in ['cancelled', 'under_appeal']) ||
+            (existing().claimedByUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status == 'under_appeal')
+          )
+        )
+      );
+      allow delete: if isValidId(marketOrderId) && isAdmin();
     }
 
     match /referralCodes/{code} {

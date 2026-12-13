@@ -36,8 +36,11 @@ import {
   getAllUsers,
   getSettings,
   getUsdtDepositConfig,
+  subscribeAdminOrdersRealtime,
   subscribeAdminRealtimeData,
+  subscribeAdminUsdtOrdersRealtime,
   subscribeAllUsersRealtime,
+  subscribeMarketOrdersRealtime,
 } from '../../lib/database';
 import { getReadableFirebaseError } from '../../lib/firebase';
 import { AdminOverview } from './AdminOverview';
@@ -125,7 +128,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
 
   useEffect(() => {
     let active = true;
-    let unsubFirestoreUsers: (() => void) | null = null;
+    const firestoreUnsubs: Array<() => void> = [];
     const unsubOtherCollections = subscribeAdminRealtimeData(() => {
       void fetchAdminData(true);
     });
@@ -136,15 +139,56 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
         await ensureAdminFirebaseAuth();
         if (!active) return;
 
-        unsubFirestoreUsers = subscribeAllUsersRealtime(
-          (freshUsers) => {
-            if (!active) return;
-            setUsers(Array.isArray(freshUsers) ? freshUsers : []);
-          },
-          (err) => {
-            if (!active) return;
-            showToast(err.message, 'error');
-          }
+        firestoreUnsubs.push(
+          subscribeAllUsersRealtime(
+            (freshUsers) => {
+              if (!active) return;
+              setUsers(Array.isArray(freshUsers) ? freshUsers : []);
+            },
+            (err) => {
+              if (!active) return;
+              showToast(err.message, 'error');
+            }
+          )
+        );
+
+        firestoreUnsubs.push(
+          subscribeAdminOrdersRealtime(
+            (freshOrders) => {
+              if (!active) return;
+              setOrders(Array.isArray(freshOrders) ? freshOrders : []);
+            },
+            (err) => {
+              if (!active) return;
+              showToast(err.message, 'error');
+            }
+          )
+        );
+
+        firestoreUnsubs.push(
+          subscribeAdminUsdtOrdersRealtime(
+            (freshUsdtOrders) => {
+              if (!active) return;
+              setUsdtOrders(Array.isArray(freshUsdtOrders) ? freshUsdtOrders : []);
+            },
+            (err) => {
+              if (!active) return;
+              showToast(err.message, 'error');
+            }
+          )
+        );
+
+        firestoreUnsubs.push(
+          subscribeMarketOrdersRealtime(
+            (freshMarket) => {
+              if (!active) return;
+              setMarketOrders(Array.isArray(freshMarket) ? freshMarket : []);
+            },
+            (err) => {
+              if (!active) return;
+              showToast(err.message, 'error');
+            }
+          )
         );
 
         await fetchAllAdminCollections();
@@ -167,7 +211,13 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     return () => {
       active = false;
       unsubOtherCollections();
-      unsubFirestoreUsers?.();
+      firestoreUnsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore cleanup
+        }
+      });
     };
   }, [fetchAdminData, fetchAllAdminCollections, showToast]);
 

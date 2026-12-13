@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AppNotification,
   AppSettings,
   BankAccount,
   MarketOrder,
@@ -23,6 +24,7 @@ import type {
 import {
   ADMIN_MOBILE,
   ADMIN_UID,
+  buildPoolMarketOrdersSnapshot,
   cancelOwnSellOrder,
   CLAIM_EXPIRY_MS,
   claimMarketOrder,
@@ -40,16 +42,24 @@ import {
   getUserTokenLogs,
   getUserTransactions,
   getUserUsdtOrders,
+  markNotificationRead,
   releaseEscrowBySeller,
   saveCachedSessionUser,
+  subscribeMarketOrdersRealtime,
   subscribeUsdtDepositConfig,
+  subscribeUserNotificationsRealtime,
+  subscribeUserOrdersRealtime,
+  subscribeUserProfileRealtime,
   subscribeUserRealtimeData,
+  subscribeUserTransactionsRealtime,
+  subscribeUserUsdtOrdersRealtime,
 } from '../lib/database';
 import { signOut } from 'firebase/auth';
 import {
   getFirebaseAuth,
   markRealtimeDbOfflineFallback,
   RTDB_TIMEOUT_MS,
+  waitForAuthReady,
   withRtdbTimeout,
 } from '../lib/firebase';
 import { isValidSafeImageUrl } from '../lib/utils';
@@ -99,6 +109,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   const [usdtOrders, setUsdtOrders] = useState<UsdtOrder[]>([]);
   const [tokenLogs, setTokenLogs] = useState<TokenHistoryEntry[]>([]);
   const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [marketOrders, setMarketOrders] = useState<MarketOrder[]>([]);
   const [activeClaim, setActiveClaim] = useState<MarketOrder | null>(null);
   const [sellerOrders, setSellerOrders] = useState<MarketOrder[]>([]);
@@ -133,6 +144,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   const [previewImage, setPreviewImage] = useState<{ url: string; subtitle?: string } | null>(null);
 
   const notifiedPaymentIdsRef = useRef<Set<string>>(new Set());
+  const shownNotificationIdsRef = useRef<Set<string>>(new Set());
 
   const loadUserContext = useCallback(
     async (uid: string, silent = false) => {
@@ -307,21 +319,148 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   }, []);
 
   useEffect(() => {
-    if (!user?.uid) return;
-    const unsubscribeRealtime = subscribeUserRealtimeData(user.uid, () => {
-      loadUserContext(user.uid, true).catch(() => {});
+    const uid = user?.uid;
+    if (!uid) return;
+
+    let active = true;
+    const unsubs: Array<() => void> = [];
+
+    const attachFirestoreListeners = async () => {
+      const authUser = await waitForAuthReady();
+      if (!active || !authUser) return;
+
+      unsubs.push(
+        subscribeUserProfileRealtime(uid, (freshUser) => {
+          if (!active) return;
+          if (!freshUser || freshUser.status === 'blocked') {
+            localStorage.removeItem(SESSION_UID_KEY);
+            saveCachedSessionUser(null);
+            setUser(null);
+            if (freshUser?.status === 'blocked') {
+              showToast('Your account has been blocked by the administrator.', 'error');
+            }
+            return;
+          }
+          saveCachedSessionUser(freshUser);
+          setUser(freshUser);
+        })
+      );
+
+      unsubs.push(
+        subscribeUserOrdersRealtime(uid, (freshOrders) => {
+          if (!active) return;
+          setOrders(Array.isArray(freshOrders) ? freshOrders : []);
+        })
+      );
+
+      unsubs.push(
+        subscribeUserUsdtOrdersRealtime(uid, (freshUsdtOrders) => {
+          if (!active) return;
+          setUsdtOrders(Array.isArray(freshUsdtOrders) ? freshUsdtOrders : []);
+        })
+      );
+
+      unsubs.push(
+        subscribeUserTransactionsRealtime(uid, (freshTxs) => {
+          if (!active) return;
+          const safeTxs = Array.isArray(freshTxs) ? freshTxs : [];
+          setTransactions(safeTxs);
+          const derivedLogs: TokenHistoryEntry[] = [];
+          for (const tx of safeTxs) {
+            if (
+              tx.type === 'welcome_bonus' ||
+              tx.type === 'usdt_credit' ||
+              tx.type === 'referral_commission' ||
+              tx.type === 'admin_credit' ||
+              tx.type === 'buy_credit'
+            ) {
+              derivedLogs.push({
+                id: tx.id,
+                uid: tx.uid,
+                title: tx.title,
+                amount: Math.abs(Number(tx.amount || 0)),
+                createdAt: Number(tx.createdAt || 0),
+                kind: tx.type === 'welcome_bonus' ? 'bonus' : tx.type,
+              });
+            }
+          }
+          setTokenLogs(derivedLogs);
+        })
+      );
+
+      unsubs.push(
+        subscribeUserNotificationsRealtime(uid, (freshNotifs) => {
+          if (!active) return;
+          const safeNotifs = Array.isArray(freshNotifs) ? freshNotifs : [];
+          setNotifications(safeNotifs);
+          for (const notif of safeNotifs) {
+            if (!notif.read && !shownNotificationIdsRef.current.has(notif.id)) {
+              shownNotificationIdsRef.current.add(notif.id);
+              showToast(
+                notif.message,
+                notif.status === 'approved'
+                  ? 'success'
+                  : notif.status === 'rejected'
+                    ? 'error'
+                    : 'info'
+              );
+              void markNotificationRead(notif.id);
+            }
+          }
+        })
+      );
+
+      unsubs.push(
+        subscribeMarketOrdersRealtime((allMarket) => {
+          if (!active) return;
+          const pool = buildPoolMarketOrdersSnapshot(
+            Array.isArray(allMarket) ? allMarket : [],
+            uid
+          );
+          setMarketOrders(pool.available);
+          setActiveClaim(pool.activeClaim);
+          setSellerOrders(pool.sellerOrders);
+          setBuyerSubmittedOrders(pool.buyerSubmittedOrders);
+
+          const newlySubmitted = pool.sellerOrders.filter(
+            (item) =>
+              item.status === 'payment_submitted' && !notifiedPaymentIdsRef.current.has(item.id)
+          );
+          if (newlySubmitted.length > 0) {
+            newlySubmitted.forEach((item) => notifiedPaymentIdsRef.current.add(item.id));
+            showToast(
+              `Buyer ${newlySubmitted[0].claimedByName || 'User'} submitted payment proof! Verify & release balance.`,
+              'info'
+            );
+          }
+        })
+      );
+    };
+
+    void attachFirestoreListeners();
+
+    const unsubscribeRealtime = subscribeUserRealtimeData(uid, () => {
+      loadUserContext(uid, true).catch(() => {});
     });
     const onVis = () => {
       if (!document.hidden) {
-        loadUserContext(user.uid, true).catch(() => {});
+        loadUserContext(uid, true).catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
+      active = false;
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // ignore cleanup
+        }
+      });
       unsubscribeRealtime();
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [user?.uid, loadUserContext]);
+  }, [user?.uid, loadUserContext, showToast]);
 
   const handleAuthSuccess = async (loggedUser: UserRecord) => {
     localStorage.setItem(SESSION_UID_KEY, loggedUser.uid);
@@ -334,6 +473,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       return;
     }
     notifiedPaymentIdsRef.current.clear();
+    shownNotificationIdsRef.current.clear();
     setActiveTab('home');
     setMeSubViewRequest(null);
     setUser(loggedUser);
@@ -345,6 +485,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     saveCachedSessionUser(null);
     signOut(getFirebaseAuth()).catch(() => {});
     notifiedPaymentIdsRef.current.clear();
+    shownNotificationIdsRef.current.clear();
     setUser(null);
     setBankAccount(null);
     setPaymentMethods({ upi: [], bank: [] });
@@ -352,6 +493,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     setUsdtOrders([]);
     setTokenLogs([]);
     setTransactions([]);
+    setNotifications([]);
     setMarketOrders([]);
     setActiveClaim(null);
     setSellerOrders([]);
@@ -579,6 +721,8 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             <HomeTab
               user={user}
               orders={orders}
+              transactions={transactions}
+              notifications={notifications}
               activeClaim={activeClaim}
               sellerOrders={sellerOrders}
               buyerSubmittedOrders={buyerSubmittedOrders}

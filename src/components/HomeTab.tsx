@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
   ChevronRight,
   Clock,
   Coins,
@@ -11,20 +12,25 @@ import {
   ShieldAlert,
   ShieldCheck,
   X,
+  XCircle,
 } from 'lucide-react';
 import type {
+  AppNotification,
   AppSettings,
   MarketOrder,
   OrderRecord,
+  TransactionRecord,
   UserRecord,
 } from '../types/ipay';
-import { formatDecimal, formatINR, isToday } from '../lib/utils';
+import { formatDateTime, formatDecimal, formatINR, isToday } from '../lib/utils';
 
 const PROMO_COIN_ART = '/src/assets/images/invite_coins_banner_1796991167945.jpg';
 
 interface HomeTabProps {
   user: UserRecord;
   orders: OrderRecord[];
+  transactions?: TransactionRecord[];
+  notifications?: AppNotification[];
   activeClaim: MarketOrder | null;
   sellerOrders: MarketOrder[];
   buyerSubmittedOrders: MarketOrder[];
@@ -43,6 +49,8 @@ interface HomeTabProps {
 export function HomeTab({
   user,
   orders = [],
+  transactions = [],
+  notifications = [],
   activeClaim,
   sellerOrders = [],
   buyerSubmittedOrders = [],
@@ -320,6 +328,90 @@ export function HomeTab({
           <p className="text-[11px] text-slate-400 tabular-nums">Active transfers</p>
         </div>
       </section>
+
+      {/* Live Recent Activity Feed */}
+      {(transactions.length > 0 || notifications.length > 0) && (
+        <section className="glass-card rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F3E5AB]">
+              Recent Activity
+            </p>
+            <span className="text-[10px] text-slate-400 font-semibold">Live Sync</span>
+          </div>
+
+          <div className="space-y-2">
+            {(transactions.length > 0
+              ? transactions.slice(0, 5).map((tx) => ({
+                  id: tx.id,
+                  label: tx.message || tx.title,
+                  status:
+                    tx.status ||
+                    (tx.type === 'order_rejected' || tx.type === 'admin_debit'
+                      ? 'rejected'
+                      : tx.amount > 0
+                        ? 'approved'
+                        : 'info'),
+                  amount: Number(tx.amount || 0),
+                  createdAt: Number(tx.createdAt || 0),
+                }))
+              : notifications.slice(0, 5).map((n) => ({
+                  id: n.id,
+                  label: n.message || n.title,
+                  status: n.status,
+                  amount: n.status === 'approved' ? Number(n.amount || 0) : 0,
+                  createdAt: Number(n.createdAt || 0),
+                }))
+            ).map((entry) => {
+              const isRejected = entry.status === 'rejected';
+              const isPositive = entry.amount > 0 && !isRejected;
+              return (
+                <div
+                  key={entry.id}
+                  className="rounded-xl glass-inset px-3 py-2.5 flex items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                        isRejected
+                          ? 'bg-rose-500/15 text-rose-400'
+                          : isPositive
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : 'bg-[#D4AF37]/15 text-[#F3E5AB]'
+                      }`}
+                    >
+                      {isRejected ? (
+                        <XCircle className="w-4 h-4" />
+                      ) : isPositive ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        <Clock className="w-4 h-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white leading-snug line-clamp-2">
+                        {entry.label}
+                      </p>
+                      <p className="text-[10px] text-slate-400 tabular-nums mt-0.5">
+                        {formatDateTime(entry.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                  {entry.amount !== 0 && (
+                    <span
+                      className={`text-xs font-extrabold font-mono tabular-nums shrink-0 ${
+                        entry.amount > 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {entry.amount > 0 ? '+' : '-'}
+                      {formatINR(Math.abs(entry.amount))}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Tutorial Card */}
       <button

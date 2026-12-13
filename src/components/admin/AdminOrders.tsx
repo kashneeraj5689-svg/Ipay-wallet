@@ -47,7 +47,11 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
     );
   });
 
+  const isActionableStatus = (status: OrderStatus) =>
+    status === 'pending' || status === 'payment_submitted';
+
   const handleApprove = async (order: OrderRecord) => {
+    if (processingId !== null || !isActionableStatus(order.status)) return;
     setProcessingId(order.orderId);
     try {
       await approveOrder(order.orderId);
@@ -68,6 +72,7 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
   };
 
   const handleReject = async (order: OrderRecord) => {
+    if (processingId !== null || !isActionableStatus(order.status)) return;
     setProcessingId(order.orderId);
     try {
       await rejectOrder(order.orderId);
@@ -288,13 +293,13 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {order.status === 'pending' || order.status === 'payment_submitted' ? (
+                        {isActionableStatus(order.status) ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={busy || processingId !== null}
                               onClick={() => handleApprove(order)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               {busy ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -305,9 +310,9 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                             </button>
                             <button
                               type="button"
-                              disabled={busy}
+                              disabled={busy || processingId !== null}
                               onClick={() => handleReject(order)}
-                              className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               Reject
@@ -319,6 +324,10 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                           </span>
                         ) : order.status === 'expired' ? (
                           <span className="text-xs text-rose-600 font-medium">Awaiting Proof</span>
+                        ) : order.status === 'approved' || order.status === 'completed' ? (
+                          <span className="text-xs font-semibold text-emerald-700">Approved</span>
+                        ) : order.status === 'rejected' ? (
+                          <span className="text-xs font-semibold text-red-600">Rejected</span>
                         ) : (
                           <span className="text-xs text-slate-400">Processed</span>
                         )}
@@ -368,27 +377,27 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
               />
             </div>
 
-            {(proofOrder.status === 'pending' || proofOrder.status === 'payment_submitted') && (
+            {isActionableStatus(proofOrder.status) && (
               <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white">
                 <button
                   type="button"
-                  disabled={processingId === proofOrder.orderId}
+                  disabled={processingId !== null}
                   onClick={async () => {
                     await handleReject(proofOrder);
                     setProofOrder(null);
                   }}
-                  className="min-h-[40px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold cursor-pointer"
                 >
                   Reject Order
                 </button>
                 <button
                   type="button"
-                  disabled={processingId === proofOrder.orderId}
+                  disabled={processingId !== null}
                   onClick={async () => {
                     await handleApprove(proofOrder);
                     setProofOrder(null);
                   }}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                 >
                   Approve &amp; Credit {formatINR(proofOrder.totalPayout)}
                 </button>

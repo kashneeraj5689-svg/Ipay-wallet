@@ -75,6 +75,7 @@ export function AdminUsdtOrders({
   };
 
   const handleApprove = async (order: UsdtOrder) => {
+    if (processingId !== null || order.status !== 'pending') return;
     setProcessingId(order.id);
     try {
       await approveUsdtOrder(order.id, actorRole);
@@ -91,6 +92,7 @@ export function AdminUsdtOrders({
   };
 
   const handleConfirmReject = async (order: UsdtOrder) => {
+    if (processingId !== null || order.status !== 'pending') return;
     setProcessingId(order.id);
     try {
       await rejectUsdtOrder(order.id, rejectionNote, actorRole);
@@ -276,9 +278,9 @@ export function AdminUsdtOrders({
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={busy}
+                                  disabled={busy || processingId !== null}
                                   onClick={() => handleConfirmReject(order)}
-                                  className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+                                  className="min-h-[32px] px-3 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
                                 >
                                   {busy && <Loader2 className="w-3 h-3 animate-spin" />}
                                   Confirm Reject
@@ -300,9 +302,9 @@ export function AdminUsdtOrders({
                             <div className="inline-flex items-center justify-end gap-2">
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || processingId !== null}
                                 onClick={() => handleApprove(order)}
-                                className="min-h-[36px] px-3 rounded-lg bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[36px] px-3 rounded-lg bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                               >
                                 {busy ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -313,12 +315,12 @@ export function AdminUsdtOrders({
                               </button>
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || processingId !== null}
                                 onClick={() => {
                                   setRejectingId(order.id);
                                   setRejectionNote('');
                                 }}
-                                className="min-h-[36px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[36px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
                                 Reject Order
@@ -326,8 +328,13 @@ export function AdminUsdtOrders({
                             </div>
                           )
                         ) : (
-                          <span className="text-xs text-slate-400">
-                            {order.processedAt ? formatDateTime(order.processedAt) : 'Processed'}
+                          <span
+                            className={`text-xs font-semibold ${
+                              order.status === 'approved' ? 'text-emerald-700' : 'text-red-600'
+                            }`}
+                          >
+                            {order.status === 'approved' ? 'Approved' : 'Rejected'}
+                            {order.processedAt ? ` · ${formatDateTime(order.processedAt)}` : ''}
                           </span>
                         )}
                       </td>
@@ -386,6 +393,32 @@ export function AdminUsdtOrders({
                 />
               </div>
             </div>
+            {proofModal.status === 'pending' && (
+              <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white">
+                <button
+                  type="button"
+                  disabled={processingId !== null}
+                  onClick={async () => {
+                    await handleConfirmReject(proofModal);
+                    setProofModal(null);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold cursor-pointer"
+                >
+                  Reject Order
+                </button>
+                <button
+                  type="button"
+                  disabled={processingId !== null}
+                  onClick={async () => {
+                    await handleApprove(proofModal);
+                    setProofModal(null);
+                  }}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+                >
+                  Approve &amp; Credit {formatINR(proofModal.calculatedInr)}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -55,6 +55,10 @@
           "type": "number",
           "description": "Current INR wallet balance."
         },
+        "usdtBalance": {
+          "type": "number",
+          "description": "Cumulative approved USDT deposit volume."
+        },
         "bonusReceived": {
           "type": "number",
           "description": "Welcome bonus credited."
@@ -69,7 +73,7 @@
         },
         "totalCommission": {
           "type": "number",
-          "description": "Total earned referral commission."
+          "description": "Total earned referral/order commission."
         },
         "referralCode": {
           "type": "string",
@@ -112,15 +116,224 @@
       "description": "Non-PII referral code ownership mapping.",
       "type": "object",
       "properties": {
-        "ownerUid": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "createdAt": {
-          "type": "number"
-        }
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
       },
       "required": ["ownerUid", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "INR Buy or Sell order record stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userMobile": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["BUY", "SELL"] },
+        "amount": { "type": "number" },
+        "commissionRate": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "totalPayout": { "type": "number" },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "payerUpiId": { "type": "string", "maxLength": 128 },
+        "proofImageBase64": { "type": "string", "maxLength": 900000 },
+        "paymentScreenshot": { "type": "string", "maxLength": 900000 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "locked",
+            "pending_payment",
+            "payment_submitted",
+            "under_appeal",
+            "approved",
+            "completed",
+            "rejected",
+            "cancelled",
+            "expired"
+          ]
+        },
+        "createdAt": { "type": "number" },
+        "paymentSubmittedAt": { "type": "number" },
+        "approvedAt": { "type": "number" },
+        "rejectedAt": { "type": "number" },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "marketOrderId": { "type": "string", "maxLength": 128 },
+        "marketClaimedAt": { "type": "number" },
+        "isLateSubmission": { "type": "boolean" },
+        "lateSubmittedAt": { "type": "number" },
+        "isEscrowHeld": { "type": "boolean" },
+        "sellerUid": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 100 },
+        "sellerOrderId": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "buyerName": { "type": "string", "maxLength": 100 },
+        "buyerOrderId": { "type": "string", "maxLength": 128 },
+        "appealId": { "type": "string", "maxLength": 128 },
+        "referralCommissionCredited": { "type": "boolean" }
+      },
+      "required": [
+        "uid",
+        "userName",
+        "userMobile",
+        "type",
+        "amount",
+        "commissionRate",
+        "commissionAmount",
+        "totalPayout",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UsdtOrder": {
+      "title": "UsdtOrder",
+      "description": "USDT recharge deposit request awaiting admin verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 100 },
+        "userMobile": { "type": "string", "maxLength": 20 },
+        "network": { "type": "string", "enum": ["TRC20", "BEP20"] },
+        "amountUsdt": { "type": "number" },
+        "rateInr": { "type": "number" },
+        "calculatedInr": { "type": "number" },
+        "txid": { "type": "string", "maxLength": 200 },
+        "normalizedTxid": { "type": "string", "maxLength": 200 },
+        "screenshotUrl": { "type": "string", "maxLength": 900000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "number" },
+        "processedAt": { "type": "number" },
+        "approvedAt": { "type": "number" },
+        "rejectedAt": { "type": "number" }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userMobile",
+        "network",
+        "amountUsdt",
+        "rateInr",
+        "calculatedInr",
+        "txid",
+        "normalizedTxid",
+        "screenshotUrl",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UsedTxid": {
+      "title": "UsedTxid",
+      "description": "Unique TXID index to prevent duplicate USDT deposit submissions.",
+      "type": "object",
+      "properties": {
+        "txid": { "type": "string", "maxLength": 200 },
+        "normalizedTxid": { "type": "string", "maxLength": 200 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["txid", "normalizedTxid", "orderId", "userId", "createdAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Wallet balance mutation and activity history log for a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "type": {
+          "type": "string",
+          "enum": [
+            "welcome_bonus",
+            "buy_credit",
+            "sell_lock",
+            "sell_release",
+            "sell_refund",
+            "usdt_credit",
+            "referral_commission",
+            "admin_credit",
+            "admin_debit",
+            "admin_set",
+            "order_approved",
+            "order_rejected"
+          ]
+        },
+        "title": { "type": "string", "maxLength": 240 },
+        "message": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["approved", "rejected", "info"] },
+        "amount": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["uid", "type", "title", "amount", "balanceAfter", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Admin approval or rejection notification record for a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderKind": { "type": "string", "enum": ["order", "usdt"] },
+        "status": { "type": "string", "enum": ["approved", "rejected", "info"] },
+        "title": { "type": "string", "maxLength": 240 },
+        "message": { "type": "string", "maxLength": 400 },
+        "amount": { "type": "number" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["uid", "orderId", "orderKind", "status", "title", "message", "amount", "read", "createdAt"]
+    },
+    "MarketOrder": {
+      "title": "MarketOrder",
+      "description": "P2P INR Market order listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "commissionRate": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "totalReturn": { "type": "number" },
+        "upiId": { "type": "string", "maxLength": 128 },
+        "upiApp": { "type": "string", "maxLength": 64 },
+        "qrUrl": { "type": "string", "maxLength": 900000 },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "available",
+            "locked",
+            "pending_payment",
+            "claimed",
+            "payment_submitted",
+            "under_appeal",
+            "completed",
+            "cancelled",
+            "cancelled_by_admin"
+          ]
+        },
+        "sellerUid": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 100 },
+        "sellerOrderId": { "type": "string", "maxLength": 128 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "claimedByName": { "type": "string", "maxLength": 100 },
+        "claimedAt": { "type": "number" },
+        "paymentSubmittedAt": { "type": "number" },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "payerUpiId": { "type": "string", "maxLength": 128 },
+        "proofImageBase64": { "type": "string", "maxLength": 900000 },
+        "paymentScreenshot": { "type": "string", "maxLength": 900000 },
+        "buyerOrderId": { "type": "string", "maxLength": 128 },
+        "appealId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["amount", "commissionRate", "commissionAmount", "totalReturn", "upiId", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -131,6 +344,30 @@
     "/referralCodes/{code}": {
       "schema": { "$ref": "#/entities/ReferralCodeLookup" },
       "description": "Publicly resolvable referral code to ownerUid index."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "User Buy and Sell INR orders."
+    },
+    "/usdtOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/UsdtOrder" },
+      "description": "User USDT recharge deposit orders."
+    },
+    "/usedTxids/{txidKey}": {
+      "schema": { "$ref": "#/entities/UsedTxid" },
+      "description": "Unique TXID reservation lock documents."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "User wallet ledger & approval/rejection activity history."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Real-time user notifications for admin approvals & rejections."
+    },
+    "/marketOrders/{marketOrderId}": {
+      "schema": { "$ref": "#/entities/MarketOrder" },
+      "description": "Live P2P INR market pool orders."
     }
   }
 }

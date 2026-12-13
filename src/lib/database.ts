@@ -18,12 +18,18 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
+  increment,
+  limit,
   onSnapshot,
+  query as fsQuery,
+  runTransaction as runFirestoreTransaction,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   getFirebaseAuth,
@@ -42,6 +48,7 @@ import {
 } from './firebase';
 import type {
   AppealRecord,
+  AppNotification,
   AppSettings,
   BankAccount,
   MarketOrder,
@@ -254,6 +261,16 @@ function parseTimestampMs(value: unknown): number {
   return Number.isFinite(numeric) ? numeric : 0;
 }
 
+function stripUndefined<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
 function normalizeUserRecord(
   uid: string,
   raw: Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -272,6 +289,7 @@ function normalizeUserRecord(
     sellingEnabled: raw.sellingEnabled !== false,
     balance: walletBalance,
     walletBalance,
+    usdtBalance: Number(raw.usdtBalance || 0),
     bonusReceived: Number(raw.bonusReceived || 0),
     frozenBalance: Number(raw.frozenBalance || 0),
     appealHoldBalance: Number(raw.appealHoldBalance || 0),
@@ -280,6 +298,43 @@ function normalizeUserRecord(
     referredBy: String(raw.referredBy || ''),
     status: raw.status === 'blocked' ? 'blocked' : 'active',
     createdAt: parseTimestampMs(raw.createdAt),
+  };
+}
+
+function buildFirestoreTransactionPayload(
+  txId: string,
+  input: Omit<TransactionRecord, 'id'>
+): TransactionRecord {
+  return stripUndefined({
+    id: txId,
+    uid: input.uid,
+    type: input.type,
+    title: input.title,
+    message: input.message,
+    status: input.status,
+    amount: Math.round(Number(input.amount || 0) * 100) / 100,
+    balanceAfter: Math.max(0, Math.round(Number(input.balanceAfter || 0) * 100) / 100),
+    orderId: input.orderId,
+    note: input.note,
+    createdAt: Number(input.createdAt || Date.now()),
+  });
+}
+
+function buildFirestoreNotificationPayload(
+  notifId: string,
+  input: Omit<AppNotification, 'id'>
+): AppNotification {
+  return {
+    id: notifId,
+    uid: input.uid,
+    orderId: input.orderId,
+    orderKind: input.orderKind,
+    status: input.status,
+    title: input.title,
+    message: input.message,
+    amount: Math.max(0, Math.round(Number(input.amount || 0) * 100) / 100),
+    read: Boolean(input.read),
+    createdAt: Number(input.createdAt || Date.now()),
   };
 }
 
@@ -745,8 +800,43 @@ export function getLocalCachedUser(uid: string): UserRecord | null {
 
 export async function getUserTransactions(uid: string): Promise<TransactionRecord[]> {
   if (!uid) return [];
-  const db = getRealtimeDb();
-  if (!db) {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const q = fsQuery(
+      collection(firestoreDb, 'transactions'),
+      where('uid', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Partial<TransactionRecord>;
+        return {
+          ...data,
+          id: docSnap.id,
+          uid,
+          type: (data.type || 'admin_credit') as TransactionType,
+          title: String(data.title || 'Wallet Activity'),
+          amount: Number(data.amount || 0),
+          balanceAfter: Number(data.balanceAfter || 0),
+          createdAt: parseTimestampMs(data.createdAt),
+        } as TransactionRecord;
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const store = readLocalStore();
+    if (!store.transactions[uid]) store.transactions[uid] = {};
+    for (const tx of list) {
+      const { id, ...rest } = tx;
+      store.transactions[uid][id] = rest;
+    }
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, `transactions?uid=${uid}`);
+    }
     const store = readLocalStore();
     const map = store.transactions[uid] || {};
     return Object.entries(map)
@@ -761,29 +851,409 @@ export async function getUserTransactions(uid: string): Promise<TransactionRecor
       }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
+}
 
-  try {
-    const snap = await withRtdbTimeout(get(ref(db, `transactions/${uid}`)));
-    if (!snap.exists()) return [];
-    const val = snap.val() as Record<string, Omit<TransactionRecord, 'id'>>;
-    return Object.entries(val || {})
-      .filter(([, tx]) => Boolean(tx && typeof tx === 'object'))
-      .map(([id, tx]) => ({
-        id,
-        ...tx,
+export function subscribeUserProfileRealtime(
+  uid: string,
+  onUser: (user: UserRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const unsub = onSnapshot(
+    doc(firestoreDb, 'users', uid),
+    (snap) => {
+      if (disposed) return;
+      if (!snap.exists()) {
+        onUser(null);
+        return;
+      }
+      const userRecord = normalizeUserRecord(
         uid,
-        amount: Number(tx.amount || 0),
-        balanceAfter: Number(tx.balanceAfter || 0),
-        createdAt: Number(tx.createdAt || 0),
-      }))
-      .sort((a, b) => b.createdAt - a.createdAt);
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getUserTransactions(uid);
+        snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+      const store = readLocalStore();
+      const { uid: _omitUid, ...rest } = userRecord;
+      void _omitUid;
+      store.users[uid] = rest;
+      writeLocalStore(store);
+      saveCachedSessionUser(userRecord);
+      onUser(userRecord);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore user profile snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync wallet profile.')));
     }
-    throw err;
-  }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeUserOrdersRealtime(
+  uid: string,
+  onOrders: (orders: OrderRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'orders'), where('uid', '==', uid), limit(100));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+          return {
+            ...data,
+            orderId: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as OrderRecord;
+        })
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      const store = readLocalStore();
+      for (const ord of list) {
+        const { orderId, ...rest } = ord;
+        store.orders[orderId] = rest;
+      }
+      writeLocalStore(store);
+      onOrders(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore user orders snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync orders.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeUserUsdtOrdersRealtime(
+  uid: string,
+  onUsdtOrders: (orders: UsdtOrder[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(100));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
+          return {
+            ...data,
+            id: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as UsdtOrder;
+        })
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      const store = readLocalStore();
+      for (const ord of list) {
+        const { id, ...rest } = ord;
+        store.usdtOrders[id] = rest;
+      }
+      writeLocalStore(store);
+      onUsdtOrders(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore user USDT orders snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync USDT orders.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeUserTransactionsRealtime(
+  uid: string,
+  onTransactions: (transactions: TransactionRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'transactions'), where('uid', '==', uid), limit(100));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Partial<TransactionRecord>;
+          return {
+            ...data,
+            id: docSnap.id,
+            uid,
+            type: (data.type || 'admin_credit') as TransactionType,
+            title: String(data.title || 'Wallet Activity'),
+            amount: Number(data.amount || 0),
+            balanceAfter: Number(data.balanceAfter || 0),
+            createdAt: parseTimestampMs(data.createdAt),
+          } as TransactionRecord;
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      const store = readLocalStore();
+      if (!store.transactions[uid]) store.transactions[uid] = {};
+      for (const tx of list) {
+        const { id, ...rest } = tx;
+        store.transactions[uid][id] = rest;
+      }
+      writeLocalStore(store);
+      onTransactions(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore transactions snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync activity history.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeUserNotificationsRealtime(
+  uid: string,
+  onNotifications: (notifications: AppNotification[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'notifications'), where('uid', '==', uid), limit(50));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Partial<AppNotification>;
+          return {
+            id: docSnap.id,
+            uid,
+            orderId: String(data.orderId || ''),
+            orderKind: data.orderKind === 'usdt' ? 'usdt' : 'order',
+            status: data.status === 'approved' || data.status === 'rejected' ? data.status : 'info',
+            title: String(data.title || 'Order Update'),
+            message: String(data.message || ''),
+            amount: Number(data.amount || 0),
+            read: Boolean(data.read),
+            createdAt: parseTimestampMs(data.createdAt),
+          } as AppNotification;
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      onNotifications(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore notifications snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync notifications.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export async function markNotificationRead(notifId: string): Promise<void> {
+  if (!notifId) return;
+  const firestoreDb = getFirestoreDb();
+  await updateDoc(doc(firestoreDb, 'notifications', notifId), { read: true }).catch(() => {});
+}
+
+export function subscribeMarketOrdersRealtime(
+  onMarketOrders: (items: MarketOrder[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'marketOrders'), limit(150));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Omit<MarketOrder, 'id'>;
+          return {
+            ...data,
+            id: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as MarketOrder;
+        })
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      const store = readLocalStore();
+      store.marketOrders = {};
+      for (const item of list) {
+        const { id, ...rest } = item;
+        store.marketOrders[id] = rest;
+      }
+      writeLocalStore(store);
+      onMarketOrders(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore marketOrders snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync market orders.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeAdminOrdersRealtime(
+  onOrders: (orders: OrderRecord[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'orders'), limit(250));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+          return {
+            ...data,
+            orderId: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as OrderRecord;
+        })
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      const store = readLocalStore();
+      for (const ord of list) {
+        const { orderId, ...rest } = ord;
+        store.orders[orderId] = rest;
+      }
+      writeLocalStore(store);
+      onOrders(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore admin orders snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync live orders.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeAdminUsdtOrdersRealtime(
+  onOrders: (orders: UsdtOrder[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const firestoreDb = getFirestoreDb();
+  let disposed = false;
+
+  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), limit(250));
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snap.docs
+        .map((docSnap) => {
+          const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
+          return {
+            ...data,
+            id: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as UsdtOrder;
+        })
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      const store = readLocalStore();
+      for (const ord of list) {
+        const { id, ...rest } = ord;
+        store.usdtOrders[id] = rest;
+      }
+      writeLocalStore(store);
+      onOrders(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('Firestore admin USDT orders snapshot error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync USDT orders.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
 }
 
 export function subscribeUserRealtimeData(uid: string, onChange: () => void): () => void {
@@ -1315,6 +1785,7 @@ export async function registerUser(input: {
     sellingEnabled: true,
     balance: NEW_USER_BONUS_INR,
     walletBalance: NEW_USER_BONUS_INR,
+    usdtBalance: 0,
     bonusReceived: NEW_USER_BONUS_INR,
     frozenBalance: 0,
     appealHoldBalance: 0,
@@ -1341,6 +1812,22 @@ export async function registerUser(input: {
       )
     );
   }
+
+  // Record welcome bonus in Firestore transactions + referral code lookup
+  const bonusTxId = generateId('TXN');
+  await setDoc(
+    doc(firestoreDb, 'transactions', bonusTxId),
+    buildFirestoreTransactionPayload(bonusTxId, {
+      uid,
+      type: 'welcome_bonus',
+      title: NEW_USER_BONUS_TITLE,
+      message: `Welcome bonus +₹${NEW_USER_BONUS_INR} credited to your wallet.`,
+      status: 'approved',
+      amount: NEW_USER_BONUS_INR,
+      balanceAfter: NEW_USER_BONUS_INR,
+      createdAt: now,
+    })
+  ).catch(() => {});
 
   // Best-effort referral code lookup entry
   await setDoc(doc(firestoreDb, 'referralCodes', referralCode), {
@@ -1622,6 +2109,27 @@ export async function adminUpdateUserBalance(
       phone: existing.phone || existing.mobile,
     });
 
+    const txTitle =
+      reason ||
+      (input.mode === 'add'
+        ? 'Admin Wallet Credit'
+        : input.mode === 'deduct'
+          ? 'Admin Wallet Deduction'
+          : 'Admin Balance Adjustment');
+    const txId = generateId('TXN');
+    const txDoc = buildFirestoreTransactionPayload(txId, {
+      uid,
+      type: txType,
+      title: txTitle,
+      message: `${txTitle} (${txDelta >= 0 ? '+' : ''}₹${Math.abs(txDelta).toLocaleString('en-IN')}).`,
+      status: txDelta >= 0 ? 'approved' : 'info',
+      amount: txDelta,
+      balanceAfter: nextBalance,
+      note: reason || undefined,
+      createdAt: now,
+    });
+    await setDoc(doc(firestoreDb, 'transactions', txId), txDoc).catch(() => {});
+
     updatedUser = {
       ...existing,
       balance: nextBalance,
@@ -1635,13 +2143,7 @@ export async function adminUpdateUserBalance(
     appendTransactionLocal(store, {
       uid,
       type: txType,
-      title:
-        reason ||
-        (input.mode === 'add'
-          ? 'Admin Wallet Credit'
-          : input.mode === 'deduct'
-            ? 'Admin Wallet Deduction'
-            : 'Admin Balance Adjustment'),
+      title: txTitle,
       amount: txDelta,
       balanceAfter: nextBalance,
       note: reason || undefined,
@@ -1843,7 +2345,13 @@ export async function createBuyOrder(input: {
   if (!isValidSafeImageUrl(input.proofImageBase64)) {
     throw new Error('Please upload or attach a valid payment screenshot proof.');
   }
+  if (input.proofImageBase64.length > 890000) {
+    throw new Error('Payment screenshot is too large. Please upload a smaller image.');
+  }
 
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const orderId = generateId('ORD');
   const orderBody: Omit<OrderRecord, 'orderId'> = {
     uid: input.user.uid,
     userName: input.user.name,
@@ -1860,28 +2368,19 @@ export async function createBuyOrder(input: {
     createdAt: Date.now(),
   };
 
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const orderId = generateId('ORD');
-    store.orders[orderId] = orderBody;
-    writeLocalStore(store);
-    return { orderId, ...orderBody };
+  try {
+    await setDoc(doc(firestoreDb, 'orders', orderId), stripUndefined({ orderId, ...orderBody }));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to submit Buy order.'));
   }
 
-  try {
-    const newOrderRef = push(ref(db, 'orders'));
-    const orderId = newOrderRef.key;
-    if (!orderId) throw new Error('Could not allocate order ID.');
-    await withRtdbTimeout(set(newOrderRef, orderBody));
-    return { orderId, ...orderBody };
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return createBuyOrder(input);
-    }
-    throw err;
-  }
+  const store = readLocalStore();
+  store.orders[orderId] = orderBody;
+  writeLocalStore(store);
+  return { orderId, ...orderBody };
 }
 
 function resolveActiveUpiFromNodes(
@@ -1924,791 +2423,901 @@ export async function createSellOrder(input: {
   const totalReturn = amount + commissionAmount;
   const now = Date.now();
 
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const storedUser = store.users[input.user.uid];
-    const currentBalance = Number(storedUser?.walletBalance ?? input.user.walletBalance ?? 0);
-    const currentFrozen = Number(storedUser?.frozenBalance ?? input.user.frozenBalance ?? 0);
-    if (currentBalance <= 0 || amount > currentBalance) {
-      throw new Error('Insufficient available wallet balance to sell.');
-    }
-
-    const bank = store.bankAccounts[input.user.uid] || input.bankAccount;
-    const pmNode = store.paymentAccounts[input.user.uid] || store.paymentMethods[input.user.uid];
-    const { upiId, qrUrl, upiApp } = resolveActiveUpiFromNodes(bank, pmNode);
-    if (!upiId || !upiId.includes('@')) {
-      throw new Error('Please save your UPI ID / QR in Bank & UPI Settings before posting a Sell order.');
-    }
-
-    const newWalletBalance = Math.round((currentBalance - amount) * 100) / 100;
-    const newFrozenBalance = Math.round((currentFrozen + amount) * 100) / 100;
-    if (storedUser) {
-      storedUser.walletBalance = newWalletBalance;
-      storedUser.frozenBalance = newFrozenBalance;
-    }
-
-    const orderId = generateId('SELL');
-    const marketOrderId = generateId('MKT');
-
-    const marketBody: Omit<MarketOrder, 'id'> = {
-      amount,
-      commissionRate,
-      commissionAmount,
-      totalReturn,
-      upiId,
-      upiApp,
-      qrUrl,
-      status: 'active',
-      sellerUid: input.user.uid,
-      sellerName: input.user.name,
-      sellerOrderId: orderId,
-      claimedByUid: '',
-      claimedByName: '',
-      utrNumber: '',
-      proofImageBase64: '',
-      createdAt: now,
-    };
-
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      type: 'SELL',
-      amount,
-      commissionRate: 0,
-      commissionAmount: 0,
-      totalPayout: amount,
-      utrNumber: '',
-      proofImageBase64: '',
-      status: 'pending',
-      createdAt: now,
-      marketOrderId,
-      isEscrowHeld: true,
-    };
-
-    store.marketOrders[marketOrderId] = marketBody;
-    store.orders[orderId] = orderBody;
-    appendTransactionLocal(store, {
-      uid: input.user.uid,
-      type: 'sell_lock',
-      title: `Sell Order Escrow Locked (-₹${amount})`,
-      amount: -amount,
-      balanceAfter: newWalletBalance,
-      orderId,
-      createdAt: now,
-    });
-    writeLocalStore(store);
-
-    return {
-      order: { orderId, ...orderBody },
-      marketOrder: { id: marketOrderId, ...marketBody },
-      newWalletBalance,
-      newFrozenBalance,
-    };
+  const storeSnapshot = readLocalStore();
+  const localBank = storeSnapshot.bankAccounts[input.user.uid] || input.bankAccount || null;
+  const localPmNode =
+    storeSnapshot.paymentAccounts[input.user.uid] ||
+    storeSnapshot.paymentMethods[input.user.uid] ||
+    null;
+  const { upiId, qrUrl, upiApp } = resolveActiveUpiFromNodes(localBank, localPmNode);
+  if (!upiId || !upiId.includes('@')) {
+    throw new Error('Please save your UPI ID / QR in Bank & UPI Settings before posting a Sell order.');
   }
+
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const orderId = generateId('SELL');
+  const marketOrderId = generateId('MKT');
+  const txId = generateId('TXN');
+
+  const marketRecord: MarketOrder = {
+    id: marketOrderId,
+    amount,
+    commissionRate,
+    commissionAmount,
+    totalReturn,
+    upiId,
+    upiApp,
+    qrUrl,
+    status: 'active',
+    sellerUid: input.user.uid,
+    sellerName: input.user.name,
+    sellerOrderId: orderId,
+    claimedByUid: '',
+    claimedByName: '',
+    utrNumber: '',
+    proofImageBase64: '',
+    createdAt: now,
+  };
+
+  const orderBody: Omit<OrderRecord, 'orderId'> = {
+    uid: input.user.uid,
+    userName: input.user.name,
+    userMobile: input.user.mobile,
+    type: 'SELL',
+    amount,
+    commissionRate: 0,
+    commissionAmount: 0,
+    totalPayout: amount,
+    utrNumber: '',
+    proofImageBase64: '',
+    status: 'pending',
+    createdAt: now,
+    marketOrderId,
+    isEscrowHeld: true,
+  };
+
+  let newWalletBalance = 0;
+  let newFrozenBalance = 0;
 
   try {
-    const userRef = ref(db, `users/${input.user.uid}`);
-    const bankRef = ref(db, `bankAccounts/${input.user.uid}`);
-    const paRef = ref(db, `paymentAccounts/${input.user.uid}`);
-    const pmRef = ref(db, `paymentMethods/${input.user.uid}`);
-    const [userSnap, bankSnap, paSnap, pmSnap] = await withRtdbTimeout(
-      Promise.all([get(userRef), get(bankRef), get(paRef), get(pmRef)])
-    );
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const userRef = doc(firestoreDb, 'users', input.user.uid);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('User account not found.');
+      }
+      const userData = normalizeUserRecord(
+        input.user.uid,
+        userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+      const currentBalance = Number(userData.walletBalance || 0);
+      const currentFrozen = Number(userData.frozenBalance || 0);
+      if (currentBalance <= 0 || amount > currentBalance) {
+        throw new Error('Insufficient available wallet balance to sell.');
+      }
 
-    if (!userSnap.exists()) throw new Error('User account not found.');
-    const userData = userSnap.val() as Omit<UserRecord, 'uid'>;
-    const currentBalance = Number(userData.walletBalance || 0);
-    const currentFrozen = Number(userData.frozenBalance || 0);
-    if (currentBalance <= 0 || amount > currentBalance) {
-      throw new Error('Insufficient available wallet balance to sell.');
-    }
+      newWalletBalance = Math.round((currentBalance - amount) * 100) / 100;
+      newFrozenBalance = Math.round((currentFrozen + amount) * 100) / 100;
 
-    const bankData = bankSnap.exists()
-      ? (bankSnap.val() as BankAccount)
-      : input.bankAccount || null;
-    const pmNode = paSnap.exists()
-      ? (paSnap.val() as LocalPaymentMethodsNode)
-      : pmSnap.exists()
-        ? (pmSnap.val() as LocalPaymentMethodsNode)
-        : null;
-    const { upiId, qrUrl, upiApp } = resolveActiveUpiFromNodes(bankData, pmNode);
-    if (!upiId || !upiId.includes('@')) {
-      throw new Error('Please save your UPI ID / QR in Bank & UPI Settings before posting a Sell order.');
-    }
-
-    const newOrderRef = push(ref(db, 'orders'));
-    const orderId = newOrderRef.key;
-    if (!orderId) throw new Error('Could not allocate sell order ID.');
-
-    const newMarketRef = push(ref(db, 'marketOrders'));
-    const marketOrderId = newMarketRef.key;
-    if (!marketOrderId) throw new Error('Could not allocate market pool order ID.');
-
-    const newWalletBalance = Math.round((currentBalance - amount) * 100) / 100;
-    const newFrozenBalance = Math.round((currentFrozen + amount) * 100) / 100;
-
-    const marketRecord: MarketOrder = {
-      id: marketOrderId,
-      amount,
-      commissionRate,
-      commissionAmount,
-      totalReturn,
-      upiId,
-      upiApp,
-      qrUrl,
-      status: 'active',
-      sellerUid: input.user.uid,
-      sellerName: input.user.name,
-      sellerOrderId: orderId,
-      claimedByUid: '',
-      claimedByName: '',
-      utrNumber: '',
-      proofImageBase64: '',
-      createdAt: now,
-    };
-
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      type: 'SELL',
-      amount,
-      commissionRate: 0,
-      commissionAmount: 0,
-      totalPayout: amount,
-      utrNumber: '',
-      proofImageBase64: '',
-      status: 'pending',
-      createdAt: now,
-      marketOrderId,
-      isEscrowHeld: true,
-    };
-
-    await withRtdbTimeout(
-      update(userRef, {
+      tx.update(userRef, {
+        balance: newWalletBalance,
         walletBalance: newWalletBalance,
         frozenBalance: newFrozenBalance,
-      })
-    );
-    await withRtdbTimeout(set(newMarketRef, marketRecord));
-    await withRtdbTimeout(set(newOrderRef, orderBody));
-    await appendTransactionRtdb(db, {
-      uid: input.user.uid,
-      type: 'sell_lock',
-      title: `Sell Order Escrow Locked (-₹${amount})`,
-      amount: -amount,
-      balanceAfter: newWalletBalance,
-      orderId,
-      createdAt: now,
+      });
+      tx.set(doc(firestoreDb, 'marketOrders', marketOrderId), stripUndefined(marketRecord));
+      tx.set(
+        doc(firestoreDb, 'orders', orderId),
+        stripUndefined({ orderId, ...orderBody })
+      );
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: input.user.uid,
+          type: 'sell_lock',
+          title: `Sell Order Escrow Locked (-₹${amount.toLocaleString('en-IN')})`,
+          message: `₹${amount.toLocaleString('en-IN')} moved to reserved sell escrow.`,
+          status: 'info',
+          amount: -amount,
+          balanceAfter: newWalletBalance,
+          orderId,
+          createdAt: now,
+        })
+      );
     });
-
-    return {
-      order: { orderId, ...orderBody },
-      marketOrder: marketRecord,
-      newWalletBalance,
-      newFrozenBalance,
-    };
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return createSellOrder(input);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${input.user.uid}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to create Sell order.'));
   }
+
+  const store = readLocalStore();
+  if (store.users[input.user.uid]) {
+    store.users[input.user.uid].walletBalance = newWalletBalance;
+    store.users[input.user.uid].balance = newWalletBalance;
+    store.users[input.user.uid].frozenBalance = newFrozenBalance;
+  }
+  const { id: _omitMid, ...marketRest } = marketRecord;
+  void _omitMid;
+  store.marketOrders[marketOrderId] = marketRest;
+  store.orders[orderId] = orderBody;
+  appendTransactionLocal(store, {
+    uid: input.user.uid,
+    type: 'sell_lock',
+    title: `Sell Order Escrow Locked (-₹${amount})`,
+    amount: -amount,
+    balanceAfter: newWalletBalance,
+    orderId,
+    createdAt: now,
+  });
+  writeLocalStore(store);
+
+  return {
+    order: { orderId, ...orderBody },
+    marketOrder: marketRecord,
+    newWalletBalance,
+    newFrozenBalance,
+  };
 }
 
 export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
   if (!uid) return [];
-  const db = getRealtimeDb();
-  if (!db) {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const q = fsQuery(
+      collection(firestoreDb, 'orders'),
+      where('uid', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const list = snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+        return {
+          ...data,
+          orderId: docSnap.id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as OrderRecord;
+      })
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+    const store = readLocalStore();
+    for (const ord of list) {
+      const { orderId, ...rest } = ord;
+      store.orders[orderId] = rest;
+    }
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, `orders?uid=${uid}`);
+    }
     const store = readLocalStore();
     return Object.entries(store.orders)
       .filter(([, o]) => o && o.uid === uid)
       .map(([orderId, o]) => ({ orderId, ...o }))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   }
-
-  try {
-    try {
-      const q = query(ref(db, 'orders'), orderByChild('uid'), equalTo(uid));
-      const snap = await withRtdbTimeout(get(q));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<OrderRecord, 'orderId'>>;
-      return Object.entries(val || {})
-        .filter(([, o]) => Boolean(o))
-        .map(([orderId, o]) => ({ orderId, ...o }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    } catch (queryErr) {
-      if (shouldFallbackToLocalStore(queryErr)) throw queryErr;
-      const snap = await withRtdbTimeout(get(ref(db, 'orders')));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<OrderRecord, 'orderId'>>;
-      return Object.entries(val || {})
-        .filter(([, o]) => o && o.uid === uid)
-        .map(([orderId, o]) => ({ orderId, ...o }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    }
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getUserOrders(uid);
-    }
-    throw err;
-  }
 }
 
 export async function getAllOrders(): Promise<OrderRecord[]> {
-  const db = getRealtimeDb();
-  if (!db) {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const snap = await getDocs(fsQuery(collection(firestoreDb, 'orders'), limit(250)));
+    const list = snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+        return {
+          ...data,
+          orderId: docSnap.id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as OrderRecord;
+      })
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+    const store = readLocalStore();
+    for (const ord of list) {
+      const { orderId, ...rest } = ord;
+      store.orders[orderId] = rest;
+    }
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, 'orders');
+    }
     const store = readLocalStore();
     return Object.entries(store.orders)
       .filter(([, o]) => Boolean(o))
       .map(([orderId, o]) => ({ orderId, ...o }))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   }
+}
 
+async function creditReferralCommissionsForBuyOrderFirestore(
+  orderId: string,
+  now: number
+): Promise<void> {
   try {
-    const snap = await withRtdbTimeout(get(ref(db, 'orders')));
-    if (!snap.exists()) return [];
-    const val = snap.val() as Record<string, Omit<OrderRecord, 'orderId'>>;
-    return Object.entries(val || {})
-      .filter(([, o]) => Boolean(o))
-      .map(([orderId, o]) => ({ orderId, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getAllOrders();
+    const firestoreDb = getFirestoreDb();
+    const orderRef = doc(firestoreDb, 'orders', orderId);
+    let orderData: OrderRecord | null = null;
+
+    const claimed = await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) return false;
+      const data = snap.data() as OrderRecord;
+      if (data.type !== 'BUY' || data.referralCommissionCredited) return false;
+      orderData = { ...data, orderId: snap.id };
+      tx.update(orderRef, { referralCommissionCredited: true });
+      return true;
+    });
+
+    if (!claimed || !orderData) return;
+    const confirmedOrder = orderData as OrderRecord;
+    const orderAmount = Number(confirmedOrder.amount || 0);
+    if (orderAmount <= 0) return;
+
+    const allUsers = await getAllUsers();
+    const buyer = allUsers.find((u) => u.uid === confirmedOrder.uid);
+    if (!buyer) return;
+
+    const buyerRefCode = (buyer.referredBy || '').trim().toUpperCase();
+    if (!buyerRefCode) return;
+
+    const levelAUser = allUsers.find(
+      (u) => u.uid !== buyer.uid && (u.referralCode || '').trim().toUpperCase() === buyerRefCode
+    );
+    if (!levelAUser) return;
+
+    const levelAComm = Math.round(orderAmount * 0.005 * 100) / 100;
+    if (levelAComm > 0) {
+      await runFirestoreTransaction(firestoreDb, async (tx) => {
+        const refA = doc(firestoreDb, 'users', levelAUser.uid);
+        const snapA = await tx.get(refA);
+        if (!snapA.exists()) return;
+        const currA = normalizeUserRecord(
+          levelAUser.uid,
+          snapA.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+        );
+        const nextBalA = Math.round((Number(currA.walletBalance || 0) + levelAComm) * 100) / 100;
+        const txId = generateId('TXN');
+        tx.update(refA, {
+          balance: increment(levelAComm),
+          walletBalance: increment(levelAComm),
+          totalCommission: increment(levelAComm),
+        });
+        tx.set(
+          doc(firestoreDb, 'transactions', txId),
+          buildFirestoreTransactionPayload(txId, {
+            uid: levelAUser.uid,
+            type: 'referral_commission',
+            title: `Level A Referral Commission (+0.5% on ${buyer.name} Buy)`,
+            message: `Earned ₹${levelAComm} Level A referral commission.`,
+            status: 'approved',
+            amount: levelAComm,
+            balanceAfter: nextBalA,
+            orderId,
+            createdAt: now,
+          })
+        );
+      });
     }
-    throw err;
+
+    const levelBCode = (levelAUser.referredBy || '').trim().toUpperCase();
+    if (!levelBCode) return;
+    const levelBUser = allUsers.find(
+      (u) =>
+        u.uid !== buyer.uid &&
+        u.uid !== levelAUser.uid &&
+        (u.referralCode || '').trim().toUpperCase() === levelBCode
+    );
+    if (!levelBUser) return;
+
+    const levelBComm = Math.round(orderAmount * 0.0025 * 100) / 100;
+    if (levelBComm > 0) {
+      await runFirestoreTransaction(firestoreDb, async (tx) => {
+        const refB = doc(firestoreDb, 'users', levelBUser.uid);
+        const snapB = await tx.get(refB);
+        if (!snapB.exists()) return;
+        const currB = normalizeUserRecord(
+          levelBUser.uid,
+          snapB.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+        );
+        const nextBalB = Math.round((Number(currB.walletBalance || 0) + levelBComm) * 100) / 100;
+        const txId = generateId('TXN');
+        tx.update(refB, {
+          balance: increment(levelBComm),
+          walletBalance: increment(levelBComm),
+          totalCommission: increment(levelBComm),
+        });
+        tx.set(
+          doc(firestoreDb, 'transactions', txId),
+          buildFirestoreTransactionPayload(txId, {
+            uid: levelBUser.uid,
+            type: 'referral_commission',
+            title: `Level B Referral Commission (+0.25% on ${buyer.name} Buy)`,
+            message: `Earned ₹${levelBComm} Level B referral commission.`,
+            status: 'approved',
+            amount: levelBComm,
+            balanceAfter: nextBalB,
+            orderId,
+            createdAt: now,
+          })
+        );
+      });
+    }
+  } catch {
+    // Non-blocking referral bonus sync
   }
 }
 
 export async function approveOrder(orderId: string): Promise<void> {
   const now = Date.now();
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const order = store.orders[orderId];
-    if (!order) throw new Error('Order not found.');
-    if (order.status !== 'pending' && order.status !== 'payment_submitted') {
-      throw new Error('Order has already been processed.');
-    }
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
 
-    const user = store.users[order.uid];
-    if (!user) throw new Error('User record not found.');
-
-    if (order.type === 'BUY') {
-      const nextBalance =
-        Math.round((Number(user.walletBalance || 0) + Number(order.totalPayout || 0)) * 100) / 100;
-      user.walletBalance = nextBalance;
-      user.totalCommission =
-        Math.round((Number(user.totalCommission || 0) + Number(order.commissionAmount || 0)) * 100) /
-        100;
-      order.status = 'approved';
-
-      appendTransactionLocal(store, {
-        uid: order.uid,
-        type: 'buy_credit',
-        title: `Buy Order Approved (+₹${Number(order.totalPayout || 0).toLocaleString('en-IN')})`,
-        amount: Number(order.totalPayout || 0),
-        balanceAfter: nextBalance,
-        orderId,
-        createdAt: now,
-      });
-
-      if (!order.isLateSubmission && order.marketOrderId && store.marketOrders[order.marketOrderId]) {
-        const mItem = store.marketOrders[order.marketOrderId];
-        mItem.status = 'completed';
-        if (mItem.sellerUid && store.users[mItem.sellerUid]) {
-          store.users[mItem.sellerUid].frozenBalance = Math.max(
-            0,
-            Number(store.users[mItem.sellerUid].frozenBalance || 0) - Number(mItem.amount || 0)
-          );
-        }
-      }
-
-      const linkedSellerOrderId =
-        order.sellerOrderId ||
-        (order.marketOrderId ? store.marketOrders[order.marketOrderId]?.sellerOrderId : undefined);
-      if (linkedSellerOrderId && store.orders[linkedSellerOrderId]) {
-        const sellerOrder = store.orders[linkedSellerOrderId];
-        if (sellerOrder.status === 'pending' || sellerOrder.status === 'payment_submitted') {
-          sellerOrder.status = 'completed';
-          sellerOrder.buyerName = order.userName;
-          sellerOrder.buyerOrderId = orderId;
-          sellerOrder.utrNumber = order.utrNumber;
-        }
-      }
-
-      creditReferralCommissionsForBuyOrderLocal(store, orderId, now);
-    } else {
-      if (order.isEscrowHeld) {
-        user.frozenBalance = Math.max(
-          0,
-          Number(user.frozenBalance || 0) - Number(order.amount || 0)
-        );
-      } else {
-        if (Number(user.walletBalance || 0) < Number(order.amount || 0)) {
-          throw new Error('Insufficient user wallet balance to approve withdrawal.');
-        }
-        user.walletBalance = Number(user.walletBalance || 0) - Number(order.amount || 0);
-      }
-      order.status = 'approved';
-      if (order.marketOrderId && store.marketOrders[order.marketOrderId]) {
-        const mItem = store.marketOrders[order.marketOrderId];
-        if (isActiveMarketStatus(mItem.status)) {
-          delete store.marketOrders[order.marketOrderId];
-        } else {
-          mItem.status = 'completed';
-          if (mItem.claimedByUid && store.users[mItem.claimedByUid]) {
-            const buyer = store.users[mItem.claimedByUid];
-            const buyerCredit = Number(mItem.totalReturn || mItem.amount || 0);
-            const nextBuyerBal =
-              Math.round((Number(buyer.walletBalance || 0) + buyerCredit) * 100) / 100;
-            buyer.walletBalance = nextBuyerBal;
-            buyer.totalCommission =
-              Math.round((Number(buyer.totalCommission || 0) + Number(mItem.commissionAmount || 0)) * 100) /
-              100;
-            appendTransactionLocal(store, {
-              uid: mItem.claimedByUid,
-              type: 'buy_credit',
-              title: `Buy Order Completed (+₹${buyerCredit.toLocaleString('en-IN')})`,
-              amount: buyerCredit,
-              balanceAfter: nextBuyerBal,
-              orderId: mItem.buyerOrderId || orderId,
-              createdAt: now,
-            });
-          }
-          if (mItem.buyerOrderId && store.orders[mItem.buyerOrderId]) {
-            store.orders[mItem.buyerOrderId].status = 'completed';
-            creditReferralCommissionsForBuyOrderLocal(store, mItem.buyerOrderId, now);
-          }
-        }
-      }
-    }
-
-    writeLocalStore(store);
-    return;
-  }
+  let approvedOrderType: 'BUY' | 'SELL' = 'BUY';
+  let buyerOrderToCreditReferral = '';
 
   try {
-    const orderRef = ref(db, `orders/${orderId}`);
-    const orderSnap = await withRtdbTimeout(get(orderRef));
-    if (!orderSnap.exists()) throw new Error('Order not found.');
-
-    const order = orderSnap.val() as Omit<OrderRecord, 'orderId'>;
-    if (order.status !== 'pending' && order.status !== 'payment_submitted') {
-      throw new Error('Order has already been processed.');
-    }
-
-    const userRef = ref(db, `users/${order.uid}`);
-    const userSnap = await withRtdbTimeout(get(userRef));
-    if (!userSnap.exists()) throw new Error('Associated user account not found.');
-
-    const currentUser = userSnap.val() as Omit<UserRecord, 'uid'>;
-
-    if (order.type === 'SELL') {
-      if (order.isEscrowHeld) {
-        await withRtdbTimeout(
-          update(userRef, {
-            frozenBalance: Math.max(
-              0,
-              Number(currentUser.frozenBalance || 0) - Number(order.amount || 0)
-            ),
-          })
-        );
-      } else {
-        if (Number(currentUser.walletBalance || 0) < Number(order.amount || 0)) {
-          throw new Error('Insufficient user wallet balance to approve withdrawal.');
-        }
-        await withRtdbTimeout(
-          update(userRef, {
-            walletBalance: Math.max(
-              0,
-              Number(currentUser.walletBalance || 0) - Number(order.amount || 0)
-            ),
-          })
-        );
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Order not found.');
       }
-      await withRtdbTimeout(update(orderRef, { status: 'approved' }));
-      if (order.marketOrderId) {
-        const mRef = ref(db, `marketOrders/${order.marketOrderId}`);
-        const mSnap = await withRtdbTimeout(get(mRef));
-        if (mSnap.exists()) {
-          const mVal = mSnap.val() as Omit<MarketOrder, 'id'>;
-          if (isActiveMarketStatus(mVal.status)) {
-            await withRtdbTimeout(set(mRef, null));
+
+      const order = orderSnap.data() as OrderRecord;
+      if (order.status !== 'pending' && order.status !== 'payment_submitted') {
+        throw new Error('Order has already been approved or processed.');
+      }
+
+      approvedOrderType = order.type;
+
+      const userRef = doc(firestoreDb, 'users', order.uid);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('Associated user account not found.');
+      }
+      const userData = normalizeUserRecord(
+        order.uid,
+        userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+
+      // Perform all linked document reads BEFORE any writes
+      const marketRef = order.marketOrderId
+        ? doc(firestoreDb, 'marketOrders', order.marketOrderId)
+        : null;
+      const marketSnap = marketRef ? await tx.get(marketRef) : null;
+      const marketVal = marketSnap?.exists() ? (marketSnap.data() as MarketOrder) : null;
+
+      if (order.type === 'BUY') {
+        const linkedSellerOrderId =
+          order.sellerOrderId || (marketVal?.sellerOrderId ? marketVal.sellerOrderId : '');
+        const sellerOrderRef = linkedSellerOrderId
+          ? doc(firestoreDb, 'orders', linkedSellerOrderId)
+          : null;
+        const sellerOrderSnap = sellerOrderRef ? await tx.get(sellerOrderRef) : null;
+
+        const sellerUserRef =
+          !order.isLateSubmission && marketVal?.sellerUid
+            ? doc(firestoreDb, 'users', marketVal.sellerUid)
+            : null;
+        const sellerUserSnap = sellerUserRef ? await tx.get(sellerUserRef) : null;
+
+        const creditAmount = Math.round(Number(order.totalPayout || order.amount || 0) * 100) / 100;
+        const commissionAmt = Math.round(Number(order.commissionAmount || 0) * 100) / 100;
+        const nextBalance = Math.round((Number(userData.walletBalance || 0) + creditAmount) * 100) / 100;
+        const formattedAmt = Number(order.amount || creditAmount).toLocaleString('en-IN');
+        const formattedCredit = creditAmount.toLocaleString('en-IN');
+
+        tx.update(orderRef, {
+          status: 'approved',
+          approvedAt: now,
+        });
+
+        tx.update(userRef, {
+          balance: increment(creditAmount),
+          walletBalance: increment(creditAmount),
+          totalCommission: increment(commissionAmt),
+        });
+
+        const txId = generateId('TXN');
+        const notifId = generateId('NTF');
+        const activityMessage = `Order ₹${formattedAmt} Approved! ₹${formattedCredit} added to your wallet.`;
+
+        tx.set(
+          doc(firestoreDb, 'transactions', txId),
+          buildFirestoreTransactionPayload(txId, {
+            uid: order.uid,
+            type: 'buy_credit',
+            title: `Order ₹${formattedAmt} Approved!`,
+            message: activityMessage,
+            status: 'approved',
+            amount: creditAmount,
+            balanceAfter: nextBalance,
+            orderId,
+            createdAt: now,
+          })
+        );
+
+        tx.set(
+          doc(firestoreDb, 'notifications', notifId),
+          buildFirestoreNotificationPayload(notifId, {
+            uid: order.uid,
+            orderId,
+            orderKind: 'order',
+            status: 'approved',
+            title: 'Order Approved',
+            message: activityMessage,
+            amount: creditAmount,
+            read: false,
+            createdAt: now,
+          })
+        );
+
+        if (marketRef && marketVal && !order.isLateSubmission) {
+          tx.update(marketRef, { status: 'completed' });
+          if (sellerUserRef && sellerUserSnap?.exists()) {
+            const sellerData = normalizeUserRecord(
+              sellerUserRef.id,
+              sellerUserSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+                phone?: unknown;
+                balance?: unknown;
+              }
+            );
+            const decAmt = Math.min(
+              Number(sellerData.frozenBalance || 0),
+              Number(marketVal.amount || 0)
+            );
+            if (decAmt > 0) {
+              tx.update(sellerUserRef, { frozenBalance: increment(-decAmt) });
+            }
+          }
+        }
+
+        if (sellerOrderRef && sellerOrderSnap?.exists()) {
+          const sellerOrder = sellerOrderSnap.data() as OrderRecord;
+          if (sellerOrder.status === 'pending' || sellerOrder.status === 'payment_submitted') {
+            tx.update(sellerOrderRef, {
+              status: 'completed',
+              approvedAt: now,
+              buyerName: order.userName,
+              buyerOrderId: orderId,
+              utrNumber: order.utrNumber || '',
+            });
+          }
+        }
+
+        buyerOrderToCreditReferral = orderId;
+      } else {
+        // SELL withdrawal approval
+        const buyerOrderRef =
+          marketVal && !isActiveMarketStatus(marketVal.status) && marketVal.buyerOrderId
+            ? doc(firestoreDb, 'orders', marketVal.buyerOrderId)
+            : null;
+        const buyerOrderSnap = buyerOrderRef ? await tx.get(buyerOrderRef) : null;
+
+        const buyerUserRef =
+          marketVal && !isActiveMarketStatus(marketVal.status) && marketVal.claimedByUid
+            ? doc(firestoreDb, 'users', marketVal.claimedByUid)
+            : null;
+        const buyerUserSnap = buyerUserRef ? await tx.get(buyerUserRef) : null;
+
+        const sellAmt = Math.round(Number(order.amount || 0) * 100) / 100;
+        let balanceAfterSell = Number(userData.walletBalance || 0);
+
+        if (order.isEscrowHeld) {
+          const decFrozen = Math.min(Number(userData.frozenBalance || 0), sellAmt);
+          if (decFrozen > 0) {
+            tx.update(userRef, { frozenBalance: increment(-decFrozen) });
+          }
+        } else {
+          if (Number(userData.walletBalance || 0) < sellAmt) {
+            throw new Error('Insufficient user wallet balance to approve withdrawal.');
+          }
+          balanceAfterSell = Math.round((Number(userData.walletBalance || 0) - sellAmt) * 100) / 100;
+          tx.update(userRef, {
+            balance: increment(-sellAmt),
+            walletBalance: increment(-sellAmt),
+          });
+        }
+
+        tx.update(orderRef, {
+          status: 'approved',
+          approvedAt: now,
+        });
+
+        const sellerTxId = generateId('TXN');
+        const sellerNotifId = generateId('NTF');
+        const sellMsg = `Sell Order ₹${sellAmt.toLocaleString('en-IN')} Approved & settled.`;
+        tx.set(
+          doc(firestoreDb, 'transactions', sellerTxId),
+          buildFirestoreTransactionPayload(sellerTxId, {
+            uid: order.uid,
+            type: 'sell_release',
+            title: `Sell Order ₹${sellAmt.toLocaleString('en-IN')} Approved`,
+            message: sellMsg,
+            status: 'approved',
+            amount: 0,
+            balanceAfter: balanceAfterSell,
+            orderId,
+            createdAt: now,
+          })
+        );
+        tx.set(
+          doc(firestoreDb, 'notifications', sellerNotifId),
+          buildFirestoreNotificationPayload(sellerNotifId, {
+            uid: order.uid,
+            orderId,
+            orderKind: 'order',
+            status: 'approved',
+            title: 'Sell Order Approved',
+            message: sellMsg,
+            amount: sellAmt,
+            read: false,
+            createdAt: now,
+          })
+        );
+
+        if (marketRef && marketVal) {
+          if (isActiveMarketStatus(marketVal.status)) {
+            tx.delete(marketRef);
           } else {
-            await withRtdbTimeout(update(mRef, { status: 'completed' }));
-            if (mVal.claimedByUid) {
-              const buyerRef = ref(db, `users/${mVal.claimedByUid}`);
-              const buyerSnap = await withRtdbTimeout(get(buyerRef));
-              if (buyerSnap.exists()) {
-                const buyerData = buyerSnap.val() as Omit<UserRecord, 'uid'>;
-                const buyerCredit = Number(mVal.totalReturn || mVal.amount || 0);
-                const nextBuyerBal =
-                  Math.round((Number(buyerData.walletBalance || 0) + buyerCredit) * 100) / 100;
-                await withRtdbTimeout(
-                  update(buyerRef, {
-                    walletBalance: nextBuyerBal,
-                    totalCommission:
-                      Math.round(
-                        (Number(buyerData.totalCommission || 0) + Number(mVal.commissionAmount || 0)) *
-                          100
-                      ) / 100,
-                  })
-                );
-                await appendTransactionRtdb(db, {
-                  uid: mVal.claimedByUid,
+            tx.update(marketRef, { status: 'completed' });
+            if (buyerUserRef && buyerUserSnap?.exists() && marketVal.claimedByUid) {
+              const buyerData = normalizeUserRecord(
+                marketVal.claimedByUid,
+                buyerUserSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+                  phone?: unknown;
+                  balance?: unknown;
+                }
+              );
+              const buyerCredit = Math.round(
+                Number(marketVal.totalReturn || marketVal.amount || 0) * 100
+              ) / 100;
+              const buyerComm = Math.round(Number(marketVal.commissionAmount || 0) * 100) / 100;
+              const nextBuyerBal =
+                Math.round((Number(buyerData.walletBalance || 0) + buyerCredit) * 100) / 100;
+
+              tx.update(buyerUserRef, {
+                balance: increment(buyerCredit),
+                walletBalance: increment(buyerCredit),
+                totalCommission: increment(buyerComm),
+              });
+
+              const buyerTxId = generateId('TXN');
+              const buyerNotifId = generateId('NTF');
+              const buyerMsg = `Order ₹${buyerCredit.toLocaleString('en-IN')} Approved! Balance added to your wallet.`;
+              tx.set(
+                doc(firestoreDb, 'transactions', buyerTxId),
+                buildFirestoreTransactionPayload(buyerTxId, {
+                  uid: marketVal.claimedByUid,
                   type: 'buy_credit',
                   title: `Buy Order Completed (+₹${buyerCredit.toLocaleString('en-IN')})`,
+                  message: buyerMsg,
+                  status: 'approved',
                   amount: buyerCredit,
                   balanceAfter: nextBuyerBal,
-                  orderId: mVal.buyerOrderId || orderId,
+                  orderId: marketVal.buyerOrderId || orderId,
                   createdAt: now,
-                });
-              }
-            }
-            if (mVal.buyerOrderId) {
-              await withRtdbTimeout(
-                update(ref(db, `orders/${mVal.buyerOrderId}`), { status: 'completed' })
+                })
               );
-              await creditReferralCommissionsForBuyOrderRtdb(db, mVal.buyerOrderId, now);
+              tx.set(
+                doc(firestoreDb, 'notifications', buyerNotifId),
+                buildFirestoreNotificationPayload(buyerNotifId, {
+                  uid: marketVal.claimedByUid,
+                  orderId: marketVal.buyerOrderId || orderId,
+                  orderKind: 'order',
+                  status: 'approved',
+                  title: 'Order Approved',
+                  message: buyerMsg,
+                  amount: buyerCredit,
+                  read: false,
+                  createdAt: now,
+                })
+              );
+            }
+            if (buyerOrderRef && buyerOrderSnap?.exists()) {
+              tx.update(buyerOrderRef, { status: 'completed', approvedAt: now });
+              buyerOrderToCreditReferral = buyerOrderRef.id;
             }
           }
         }
       }
-      return;
-    }
-
-    const nextBalance =
-      Math.round((Number(currentUser.walletBalance || 0) + Number(order.totalPayout || 0)) * 100) / 100;
-    await withRtdbTimeout(update(orderRef, { status: 'approved' }));
-    await withRtdbTimeout(
-      update(userRef, {
-        walletBalance: nextBalance,
-        totalCommission:
-          Math.round(
-            (Number(currentUser.totalCommission || 0) + Number(order.commissionAmount || 0)) * 100
-          ) / 100,
-      })
-    );
-    await appendTransactionRtdb(db, {
-      uid: order.uid,
-      type: 'buy_credit',
-      title: `Buy Order Approved (+₹${Number(order.totalPayout || 0).toLocaleString('en-IN')})`,
-      amount: Number(order.totalPayout || 0),
-      balanceAfter: nextBalance,
-      orderId,
-      createdAt: now,
     });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to approve order.'));
+  }
 
-    let linkedSellerOrderId = order.sellerOrderId || '';
-    if (order.marketOrderId) {
-      const mRef = ref(db, `marketOrders/${order.marketOrderId}`);
-      const mSnap = await withRtdbTimeout(get(mRef));
-      if (mSnap.exists()) {
-        const mVal = mSnap.val() as Omit<MarketOrder, 'id'>;
-        linkedSellerOrderId = linkedSellerOrderId || mVal.sellerOrderId || '';
-        if (!order.isLateSubmission) {
-          await withRtdbTimeout(update(mRef, { status: 'completed' }));
-          if (mVal.sellerUid) {
-            const sellerUserRef = ref(db, `users/${mVal.sellerUid}`);
-            const sellerUserSnap = await withRtdbTimeout(get(sellerUserRef));
-            if (sellerUserSnap.exists()) {
-              const sellerUser = sellerUserSnap.val() as Omit<UserRecord, 'uid'>;
-              await withRtdbTimeout(
-                update(sellerUserRef, {
-                  frozenBalance: Math.max(
-                    0,
-                    Number(sellerUser.frozenBalance || 0) - Number(mVal.amount || 0)
-                  ),
+  if (approvedOrderType === 'BUY' || buyerOrderToCreditReferral) {
+    await creditReferralCommissionsForBuyOrderFirestore(
+      buyerOrderToCreditReferral || orderId,
+      now
+    );
+  }
+}
+
+export async function rejectOrder(orderId: string, reason?: string): Promise<void> {
+  const now = Date.now();
+  const cleanReason = (reason || '').trim();
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+
+  try {
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'orders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Order not found.');
+      }
+
+      const order = orderSnap.data() as OrderRecord;
+      if (order.status !== 'pending' && order.status !== 'payment_submitted') {
+        throw new Error('Order has already been processed.');
+      }
+
+      const userRef = doc(firestoreDb, 'users', order.uid);
+      const userSnap = await tx.get(userRef);
+      const userData = userSnap.exists()
+        ? normalizeUserRecord(
+            order.uid,
+            userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+              phone?: unknown;
+              balance?: unknown;
+            }
+          )
+        : null;
+
+      const marketRef = order.marketOrderId
+        ? doc(firestoreDb, 'marketOrders', order.marketOrderId)
+        : null;
+      const marketSnap = marketRef ? await tx.get(marketRef) : null;
+      const marketItem = marketSnap?.exists() ? (marketSnap.data() as MarketOrder) : null;
+
+      if (order.type === 'SELL') {
+        const buyerOrderRef = marketItem?.buyerOrderId
+          ? doc(firestoreDb, 'orders', marketItem.buyerOrderId)
+          : null;
+        const buyerOrderSnap = buyerOrderRef ? await tx.get(buyerOrderRef) : null;
+
+        tx.update(orderRef, {
+          status: 'rejected',
+          rejectedAt: now,
+          ...(cleanReason ? { rejectionReason: cleanReason } : {}),
+        });
+
+        const amt = Math.round(Number(order.amount || 0) * 100) / 100;
+        let nextWallet = Number(userData?.walletBalance || 0);
+
+        if (order.isEscrowHeld && userData) {
+          const refundFrozen = Math.min(Number(userData.frozenBalance || 0), amt);
+          nextWallet = Math.round((Number(userData.walletBalance || 0) + amt) * 100) / 100;
+          tx.update(userRef, {
+            balance: increment(amt),
+            walletBalance: increment(amt),
+            ...(refundFrozen > 0 ? { frozenBalance: increment(-refundFrozen) } : {}),
+          });
+          const txId = generateId('TXN');
+          const msg = `Sell Order ₹${amt.toLocaleString('en-IN')} Rejected & Refunded to wallet.`;
+          tx.set(
+            doc(firestoreDb, 'transactions', txId),
+            buildFirestoreTransactionPayload(txId, {
+              uid: order.uid,
+              type: 'sell_refund',
+              title: `Sell Order Rejected & Refunded (+₹${amt.toLocaleString('en-IN')})`,
+              message: msg,
+              status: 'rejected',
+              amount: amt,
+              balanceAfter: nextWallet,
+              orderId,
+              ...(cleanReason ? { note: cleanReason } : {}),
+              createdAt: now,
+            })
+          );
+          const notifId = generateId('NTF');
+          tx.set(
+            doc(firestoreDb, 'notifications', notifId),
+            buildFirestoreNotificationPayload(notifId, {
+              uid: order.uid,
+              orderId,
+              orderKind: 'order',
+              status: 'rejected',
+              title: 'Sell Order Rejected & Refunded',
+              message: msg,
+              amount: amt,
+              read: false,
+              createdAt: now,
+            })
+          );
+        }
+
+        if (buyerOrderRef && buyerOrderSnap?.exists()) {
+          tx.update(buyerOrderRef, { status: 'rejected', rejectedAt: now });
+        }
+        if (marketRef && marketSnap?.exists()) {
+          tx.delete(marketRef);
+        }
+        return;
+      }
+
+      // BUY order rejection
+      const linkedSellerOrderId =
+        !order.isLateSubmission && (order.sellerOrderId || marketItem?.sellerOrderId)
+          ? order.sellerOrderId || marketItem?.sellerOrderId || ''
+          : '';
+      const sellerOrderRef = linkedSellerOrderId
+        ? doc(firestoreDb, 'orders', linkedSellerOrderId)
+        : null;
+      const sellerOrderSnap = sellerOrderRef ? await tx.get(sellerOrderRef) : null;
+      const sellerOrderData = sellerOrderSnap?.exists()
+        ? (sellerOrderSnap.data() as OrderRecord)
+        : null;
+      const sellerUserRef =
+        sellerOrderData && sellerOrderData.isEscrowHeld
+          ? doc(firestoreDb, 'users', sellerOrderData.uid)
+          : null;
+      const sellerUserSnap = sellerUserRef ? await tx.get(sellerUserRef) : null;
+
+      tx.update(orderRef, {
+        status: 'rejected',
+        rejectedAt: now,
+        ...(cleanReason ? { rejectionReason: cleanReason } : {}),
+      });
+
+      const currentBal = Number(userData?.walletBalance || 0);
+      const formattedAmt = Number(order.amount || 0).toLocaleString('en-IN');
+      const rejectMsg = cleanReason
+        ? `Order ₹${formattedAmt} Rejected: ${cleanReason}`
+        : `Order ₹${formattedAmt} Rejected. No balance was added.`;
+
+      const txId = generateId('TXN');
+      const notifId = generateId('NTF');
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: order.uid,
+          type: 'order_rejected',
+          title: `Order ₹${formattedAmt} Rejected`,
+          message: rejectMsg,
+          status: 'rejected',
+          amount: 0,
+          balanceAfter: currentBal,
+          orderId,
+          ...(cleanReason ? { note: cleanReason } : {}),
+          createdAt: now,
+        })
+      );
+      tx.set(
+        doc(firestoreDb, 'notifications', notifId),
+        buildFirestoreNotificationPayload(notifId, {
+          uid: order.uid,
+          orderId,
+          orderKind: 'order',
+          status: 'rejected',
+          title: 'Order Rejected',
+          message: rejectMsg,
+          amount: Number(order.amount || 0),
+          read: false,
+          createdAt: now,
+        })
+      );
+
+      if (!order.isLateSubmission && marketRef && marketSnap?.exists()) {
+        if (linkedSellerOrderId && sellerOrderRef && sellerOrderData) {
+          if (
+            sellerOrderData.status === 'pending' ||
+            sellerOrderData.status === 'payment_submitted'
+          ) {
+            tx.update(sellerOrderRef, { status: 'rejected', rejectedAt: now });
+            if (sellerOrderData.isEscrowHeld && sellerUserRef && sellerUserSnap?.exists()) {
+              const su = normalizeUserRecord(
+                sellerOrderData.uid,
+                sellerUserSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+                  phone?: unknown;
+                  balance?: unknown;
+                }
+              );
+              const refundAmt = Math.round(Number(sellerOrderData.amount || 0) * 100) / 100;
+              const refundFrozen = Math.min(Number(su.frozenBalance || 0), refundAmt);
+              const nextSellerBal =
+                Math.round((Number(su.walletBalance || 0) + refundAmt) * 100) / 100;
+              tx.update(sellerUserRef, {
+                balance: increment(refundAmt),
+                walletBalance: increment(refundAmt),
+                ...(refundFrozen > 0 ? { frozenBalance: increment(-refundFrozen) } : {}),
+              });
+              const sTxId = generateId('TXN');
+              tx.set(
+                doc(firestoreDb, 'transactions', sTxId),
+                buildFirestoreTransactionPayload(sTxId, {
+                  uid: sellerOrderData.uid,
+                  type: 'sell_refund',
+                  title: `Escrow Refunded (+₹${refundAmt.toLocaleString('en-IN')})`,
+                  message: `Escrow ₹${refundAmt.toLocaleString('en-IN')} refunded after buyer payment rejection.`,
+                  status: 'info',
+                  amount: refundAmt,
+                  balanceAfter: nextSellerBal,
+                  orderId: linkedSellerOrderId,
+                  createdAt: now,
                 })
               );
             }
           }
-        }
-      }
-    }
-
-    if (linkedSellerOrderId) {
-      const sellerOrderRef = ref(db, `orders/${linkedSellerOrderId}`);
-      const sellerOrderSnap = await withRtdbTimeout(get(sellerOrderRef));
-      if (sellerOrderSnap.exists()) {
-        const sellerOrder = sellerOrderSnap.val() as Omit<OrderRecord, 'orderId'>;
-        if (sellerOrder.status === 'pending' || sellerOrder.status === 'payment_submitted') {
-          await withRtdbTimeout(
-            update(sellerOrderRef, {
-              status: 'completed',
-              buyerName: order.userName,
-              buyerOrderId: orderId,
-              utrNumber: order.utrNumber,
-            })
-          );
-        }
-      }
-    }
-
-    await creditReferralCommissionsForBuyOrderRtdb(db, orderId, now);
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return approveOrder(orderId);
-    }
-    throw err;
-  }
-}
-
-export async function rejectOrder(orderId: string): Promise<void> {
-  const now = Date.now();
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const order = store.orders[orderId];
-    if (!order) throw new Error('Order not found.');
-    if (order.status !== 'pending' && order.status !== 'payment_submitted') {
-      throw new Error('Order has already been processed.');
-    }
-
-    order.status = 'rejected';
-
-    if (order.type === 'SELL') {
-      if (order.isEscrowHeld && store.users[order.uid]) {
-        const u = store.users[order.uid];
-        const nextWallet =
-          Math.round((Number(u.walletBalance || 0) + Number(order.amount || 0)) * 100) / 100;
-        u.frozenBalance = Math.max(0, Number(u.frozenBalance || 0) - Number(order.amount || 0));
-        u.walletBalance = nextWallet;
-        appendTransactionLocal(store, {
-          uid: order.uid,
-          type: 'sell_refund',
-          title: `Sell Order Rejected & Refunded (+₹${Number(order.amount || 0).toLocaleString('en-IN')})`,
-          amount: Number(order.amount || 0),
-          balanceAfter: nextWallet,
-          orderId,
-          createdAt: now,
-        });
-      }
-      if (order.marketOrderId && store.marketOrders[order.marketOrderId]) {
-        const mItem = store.marketOrders[order.marketOrderId];
-        if (mItem.buyerOrderId && store.orders[mItem.buyerOrderId]) {
-          store.orders[mItem.buyerOrderId].status = 'rejected';
-        }
-        delete store.marketOrders[order.marketOrderId];
-      }
-      writeLocalStore(store);
-      return;
-    }
-
-    if (!order.isLateSubmission && order.marketOrderId && store.marketOrders[order.marketOrderId]) {
-      const marketItem = store.marketOrders[order.marketOrderId];
-      const linkedSellerOrderId = order.sellerOrderId || marketItem.sellerOrderId;
-      if (linkedSellerOrderId && store.orders[linkedSellerOrderId]) {
-        const sellerOrder = store.orders[linkedSellerOrderId];
-        if (sellerOrder.status === 'pending' || sellerOrder.status === 'payment_submitted') {
-          sellerOrder.status = 'rejected';
-          if (sellerOrder.isEscrowHeld && store.users[sellerOrder.uid]) {
-            const su = store.users[sellerOrder.uid];
-            const nextWallet =
-              Math.round((Number(su.walletBalance || 0) + Number(sellerOrder.amount || 0)) * 100) /
-              100;
-            su.frozenBalance = Math.max(
-              0,
-              Number(su.frozenBalance || 0) - Number(sellerOrder.amount || 0)
-            );
-            su.walletBalance = nextWallet;
-            appendTransactionLocal(store, {
-              uid: sellerOrder.uid,
-              type: 'sell_refund',
-              title: `Escrow Refunded (+₹${Number(sellerOrder.amount || 0).toLocaleString('en-IN')})`,
-              amount: Number(sellerOrder.amount || 0),
-              balanceAfter: nextWallet,
-              orderId: linkedSellerOrderId,
-              createdAt: now,
-            });
-          }
-        }
-        delete store.marketOrders[order.marketOrderId];
-      } else {
-        marketItem.status = marketItem.sellerUid ? 'active' : 'available';
-        marketItem.claimedByUid = '';
-        marketItem.claimedByName = '';
-        marketItem.claimedAt = undefined;
-        marketItem.paymentSubmittedAt = undefined;
-        marketItem.utrNumber = '';
-        marketItem.proofImageBase64 = '';
-        marketItem.paymentScreenshot = '';
-        marketItem.buyerOrderId = '';
-      }
-    }
-    writeLocalStore(store);
-    return;
-  }
-
-  try {
-    const orderRef = ref(db, `orders/${orderId}`);
-    const orderSnap = await withRtdbTimeout(get(orderRef));
-    if (!orderSnap.exists()) throw new Error('Order not found.');
-
-    const order = orderSnap.val() as Omit<OrderRecord, 'orderId'>;
-    if (order.status !== 'pending' && order.status !== 'payment_submitted') {
-      throw new Error('Order has already been processed.');
-    }
-
-    await withRtdbTimeout(update(orderRef, { status: 'rejected' }));
-
-    if (order.type === 'SELL') {
-      if (order.isEscrowHeld) {
-        const sellerUserRef = ref(db, `users/${order.uid}`);
-        const sellerSnap = await withRtdbTimeout(get(sellerUserRef));
-        if (sellerSnap.exists()) {
-          const sellerData = sellerSnap.val() as Omit<UserRecord, 'uid'>;
-          const nextWallet =
-            Math.round((Number(sellerData.walletBalance || 0) + Number(order.amount || 0)) * 100) /
-            100;
-          await withRtdbTimeout(
-            update(sellerUserRef, {
-              frozenBalance: Math.max(
-                0,
-                Number(sellerData.frozenBalance || 0) - Number(order.amount || 0)
-              ),
-              walletBalance: nextWallet,
-            })
-          );
-          await appendTransactionRtdb(db, {
-            uid: order.uid,
-            type: 'sell_refund',
-            title: `Sell Order Rejected & Refunded (+₹${Number(order.amount || 0).toLocaleString('en-IN')})`,
-            amount: Number(order.amount || 0),
-            balanceAfter: nextWallet,
-            orderId,
-            createdAt: now,
-          });
-        }
-      }
-      if (order.marketOrderId) {
-        const mRef = ref(db, `marketOrders/${order.marketOrderId}`);
-        const mSnap = await withRtdbTimeout(get(mRef));
-        if (mSnap.exists()) {
-          const mItem = mSnap.val() as Omit<MarketOrder, 'id'>;
-          if (mItem.buyerOrderId) {
-            await withRtdbTimeout(
-              update(ref(db, `orders/${mItem.buyerOrderId}`), { status: 'rejected' })
-            );
-          }
-        }
-        await withRtdbTimeout(set(mRef, null));
-      }
-      return;
-    }
-
-    if (!order.isLateSubmission && order.marketOrderId) {
-      const marketRef = ref(db, `marketOrders/${order.marketOrderId}`);
-      const marketSnap = await withRtdbTimeout(get(marketRef));
-      const marketItem = marketSnap.exists()
-        ? (marketSnap.val() as Omit<MarketOrder, 'id'>)
-        : null;
-      const linkedSellerOrderId = order.sellerOrderId || marketItem?.sellerOrderId || '';
-
-      if (linkedSellerOrderId) {
-        const sellerOrderRef = ref(db, `orders/${linkedSellerOrderId}`);
-        const sellerOrderSnap = await withRtdbTimeout(get(sellerOrderRef));
-        if (sellerOrderSnap.exists()) {
-          const sellerOrder = sellerOrderSnap.val() as Omit<OrderRecord, 'orderId'>;
-          if (sellerOrder.status === 'pending' || sellerOrder.status === 'payment_submitted') {
-            await withRtdbTimeout(update(sellerOrderRef, { status: 'rejected' }));
-            if (sellerOrder.isEscrowHeld) {
-              const sellerUserRef = ref(db, `users/${sellerOrder.uid}`);
-              const sellerUserSnap = await withRtdbTimeout(get(sellerUserRef));
-              if (sellerUserSnap.exists()) {
-                const sellerUser = sellerUserSnap.val() as Omit<UserRecord, 'uid'>;
-                const nextWallet =
-                  Math.round(
-                    (Number(sellerUser.walletBalance || 0) + Number(sellerOrder.amount || 0)) * 100
-                  ) / 100;
-                await withRtdbTimeout(
-                  update(sellerUserRef, {
-                    frozenBalance: Math.max(
-                      0,
-                      Number(sellerUser.frozenBalance || 0) - Number(sellerOrder.amount || 0)
-                    ),
-                    walletBalance: nextWallet,
-                  })
-                );
-                await appendTransactionRtdb(db, {
-                  uid: sellerOrder.uid,
-                  type: 'sell_refund',
-                  title: `Escrow Refunded (+₹${Number(sellerOrder.amount || 0).toLocaleString('en-IN')})`,
-                  amount: Number(sellerOrder.amount || 0),
-                  balanceAfter: nextWallet,
-                  orderId: linkedSellerOrderId,
-                  createdAt: now,
-                });
-              }
-            }
-          }
-        }
-        await withRtdbTimeout(set(marketRef, null));
-      } else if (marketSnap.exists()) {
-        await withRtdbTimeout(
-          update(marketRef, {
+          tx.delete(marketRef);
+        } else {
+          tx.update(marketRef, {
             status: marketItem?.sellerUid ? 'active' : 'available',
             claimedByUid: '',
             claimedByName: '',
-            claimedAt: null,
-            paymentSubmittedAt: null,
             utrNumber: '',
             proofImageBase64: '',
             paymentScreenshot: '',
             buyerOrderId: '',
-          })
-        );
+          });
+        }
       }
-    }
+    });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return rejectOrder(orderId);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to reject order.'));
   }
 }
 
 export async function getAllMarketOrders(): Promise<MarketOrder[]> {
-  const db = getRealtimeDb();
-  if (!db) {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const snap = await getDocs(fsQuery(collection(firestoreDb, 'marketOrders'), limit(150)));
+    const list = snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Omit<MarketOrder, 'id'>;
+        return {
+          ...data,
+          id: docSnap.id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as MarketOrder;
+      })
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    const store = readLocalStore();
+    store.marketOrders = {};
+    for (const item of list) {
+      const { id, ...rest } = item;
+      store.marketOrders[id] = rest;
+    }
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, 'marketOrders');
+    }
     const store = readLocalStore();
     return Object.entries(store.marketOrders)
       .map(([id, m]) => ({ ...m, id }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
-
-  try {
-    const snap = await withRtdbTimeout(get(ref(db, 'marketOrders')));
-    if (!snap.exists()) return [];
-    const val = snap.val() as Record<string, Omit<MarketOrder, 'id'>>;
-    return Object.entries(val)
-      .map(([id, m]) => ({ ...m, id }))
-      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getAllMarketOrders();
-    }
-    throw err;
-  }
 }
 
-export async function getPoolMarketOrdersForUser(uid: string): Promise<{
+export function buildPoolMarketOrdersSnapshot(
+  all: MarketOrder[],
+  uid: string
+): {
   available: MarketOrder[];
   activeClaim: MarketOrder | null;
   sellerOrders: MarketOrder[];
   buyerSubmittedOrders: MarketOrder[];
-}> {
-  const all = await getAllMarketOrders();
+  expiredOwnClaims: MarketOrder[];
+} {
   const now = Date.now();
   const available: MarketOrder[] = [];
   let activeClaim: MarketOrder | null = null;
@@ -2720,7 +3329,6 @@ export async function getPoolMarketOrdersForUser(uid: string): Promise<{
     const isOwnSellOrder = Boolean(item.sellerUid && item.sellerUid === uid);
 
     if (isActiveMarketStatus(item.status)) {
-      // Include both others' listings and seller's own active listings (UI marks seller's own as "Your Order")
       available.push(item);
     } else if (isLockedMarketStatus(item.status)) {
       const elapsed = now - Number(item.claimedAt || item.createdAt || 0);
@@ -2748,7 +3356,6 @@ export async function getPoolMarketOrdersForUser(uid: string): Promise<{
     }
   }
 
-  // Sort sellerOrders so actionable 'payment_submitted' & 'under_appeal' appear at the top
   const priority: Record<string, number> = {
     payment_submitted: 0,
     under_appeal: 1,
@@ -2766,11 +3373,29 @@ export async function getPoolMarketOrdersForUser(uid: string): Promise<{
       Number(b.paymentSubmittedAt || b.createdAt) - Number(a.paymentSubmittedAt || a.createdAt)
   );
 
+  return { available, activeClaim, sellerOrders, buyerSubmittedOrders, expiredOwnClaims };
+}
+
+export async function getPoolMarketOrdersForUser(uid: string): Promise<{
+  available: MarketOrder[];
+  activeClaim: MarketOrder | null;
+  sellerOrders: MarketOrder[];
+  buyerSubmittedOrders: MarketOrder[];
+}> {
+  const all = await getAllMarketOrders();
+  const {
+    available,
+    activeClaim,
+    sellerOrders,
+    buyerSubmittedOrders,
+    expiredOwnClaims,
+  } = buildPoolMarketOrdersSnapshot(all, uid);
+
   if (expiredOwnClaims.length > 0) {
     const userRecord = await getUserById(uid);
     if (userRecord) {
       await Promise.all(
-        expiredOwnClaims.map((item) => expireClaimedMarketOrder(item.id, userRecord, item))
+        expiredOwnClaims.map((item) => expireClaimedMarketOrder(item.id, userRecord, item).catch(() => null))
       );
     }
   }
@@ -2798,62 +3423,44 @@ export async function createMarketOrder(input: {
     throw new Error('Please enter a valid UPI ID for this market order.');
   }
 
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
   const commissionAmount = Math.round((amount * commissionRate) / 100);
   const totalReturn = amount + commissionAmount;
+  const id = generateId('MKT');
 
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const id = generateId('MKT');
-    const body: Omit<MarketOrder, 'id'> = {
-      amount,
-      commissionRate,
-      commissionAmount,
-      totalReturn,
-      upiId,
-      ...(upiApp ? { upiApp } : {}),
-      qrUrl,
-      status: 'active',
-      claimedByUid: '',
-      claimedByName: '',
-      utrNumber: '',
-      proofImageBase64: '',
-      createdAt: Date.now(),
-    };
-    store.marketOrders[id] = body;
-    writeLocalStore(store);
-    return { id, ...body };
-  }
+  const fullRecord: MarketOrder = stripUndefined<MarketOrder>({
+    id,
+    amount,
+    commissionRate,
+    commissionAmount,
+    totalReturn,
+    upiId,
+    upiApp: upiApp || undefined,
+    qrUrl,
+    status: 'active',
+    claimedByUid: '',
+    claimedByName: '',
+    utrNumber: '',
+    proofImageBase64: '',
+    createdAt: Date.now(),
+  });
 
   try {
-    const newRef = push(ref(db, 'marketOrders'));
-    const id = newRef.key;
-    if (!id) throw new Error('Could not allocate market order ID.');
-    const fullRecord: MarketOrder = {
-      id,
-      amount,
-      commissionRate,
-      commissionAmount,
-      totalReturn,
-      upiId,
-      ...(upiApp ? { upiApp } : {}),
-      qrUrl,
-      status: 'active',
-      claimedByUid: '',
-      claimedByName: '',
-      utrNumber: '',
-      proofImageBase64: '',
-      createdAt: Date.now(),
-    };
-    await withRtdbTimeout(set(newRef, fullRecord));
-    return fullRecord;
+    await setDoc(doc(firestoreDb, 'marketOrders', id), fullRecord);
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return createMarketOrder(input);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.CREATE, `marketOrders/${id}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to create market order.'));
   }
+
+  const store = readLocalStore();
+  const { id: _omitId, ...rest } = fullRecord;
+  void _omitId;
+  store.marketOrders[id] = rest;
+  writeLocalStore(store);
+  return fullRecord;
 }
 
 export async function seedDemoMarketOrders(settings: AppSettings): Promise<MarketOrder[]> {
@@ -2886,164 +3493,103 @@ export async function claimMarketOrder(
   user: UserRecord
 ): Promise<MarketOrder> {
   const now = Date.now();
-  const db = getRealtimeDb();
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
 
-  if (!db) {
-    const store = readLocalStore();
-    const item = store.marketOrders[marketOrderId];
-    if (!item) throw new Error('Market order no longer exists.');
-    if (item.sellerUid && item.sellerUid === user.uid) {
-      throw new Error('You cannot accept or buy your own sell order.');
-    }
+  const [allMarket, userOrders] = await Promise.all([
+    getAllMarketOrders(),
+    getUserOrders(user.uid),
+  ]);
 
-    const hasOtherLocked = Object.entries(store.marketOrders).some(
-      ([id, m]) =>
-        id !== marketOrderId &&
-        m &&
-        isLockedMarketStatus(m.status) &&
-        m.claimedByUid === user.uid &&
-        now - Number(m.claimedAt || m.createdAt || 0) < CLAIM_EXPIRY_MS
-    );
-    const hasActiveBuyOrder = Object.values(store.orders).some(
-      (o) =>
-        o &&
-        o.uid === user.uid &&
-        o.type === 'BUY' &&
-        (o.status === 'pending' || o.status === 'payment_submitted' || o.status === 'under_appeal')
-    );
-    if (hasOtherLocked || hasActiveBuyOrder) {
-      throw new Error('You already have an active Buy order in progress. Please complete or cancel it first.');
-    }
-
-    const isExpired =
-      isLockedMarketStatus(item.status) &&
-      now - Number(item.claimedAt || item.createdAt || 0) >= CLAIM_EXPIRY_MS;
-    const wasAlreadyLockedByUser =
-      isLockedMarketStatus(item.status) && item.claimedByUid === user.uid;
-
-    if (isActiveMarketStatus(item.status) || isExpired || wasAlreadyLockedByUser) {
-      item.status = 'locked';
-      item.claimedByUid = user.uid;
-      item.claimedByName = user.name;
-      item.claimedAt =
-        wasAlreadyLockedByUser && item.claimedAt && !isExpired ? item.claimedAt : now;
-      writeLocalStore(store);
-      return { id: marketOrderId, ...item };
-    }
-
-    throw new Error('This order was already locked by another buyer.');
+  const hasOtherLocked = allMarket.some(
+    (m) =>
+      m.id !== marketOrderId &&
+      isLockedMarketStatus(m.status) &&
+      m.claimedByUid === user.uid &&
+      now - Number(m.claimedAt || m.createdAt || 0) < CLAIM_EXPIRY_MS
+  );
+  const hasActiveBuyOrder = userOrders.some(
+    (o) =>
+      o.type === 'BUY' &&
+      (o.status === 'pending' || o.status === 'payment_submitted' || o.status === 'under_appeal')
+  );
+  if (hasOtherLocked || hasActiveBuyOrder) {
+    throw new Error('You already have an active Buy order in progress. Please complete or cancel it first.');
   }
 
   try {
-    const [allMarketSnap, userOrders] = await withRtdbTimeout(
-      Promise.all([get(ref(db, 'marketOrders')), getUserOrders(user.uid)])
-    );
-    const allMarketVal = allMarketSnap.exists()
-      ? (allMarketSnap.val() as Record<string, Omit<MarketOrder, 'id'>>)
-      : {};
+    let lockedResult: MarketOrder | null = null;
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const itemRef = doc(firestoreDb, 'marketOrders', marketOrderId);
+      const snap = await tx.get(itemRef);
+      if (!snap.exists()) throw new Error('Market order no longer exists.');
+      const current = snap.data() as MarketOrder;
+      if (current.sellerUid && current.sellerUid === user.uid) {
+        throw new Error('You cannot accept or buy your own sell order.');
+      }
 
-    const hasOtherLocked = Object.entries(allMarketVal).some(
-      ([id, m]) =>
-        id !== marketOrderId &&
-        m &&
-        isLockedMarketStatus(m.status) &&
-        m.claimedByUid === user.uid &&
-        now - Number(m.claimedAt || m.createdAt || 0) < CLAIM_EXPIRY_MS
-    );
-    const hasActiveBuyOrder = userOrders.some(
-      (o) =>
-        o.type === 'BUY' &&
-        (o.status === 'pending' || o.status === 'payment_submitted' || o.status === 'under_appeal')
-    );
-    if (hasOtherLocked || hasActiveBuyOrder) {
-      throw new Error('You already have an active Buy order in progress. Please complete or cancel it first.');
+      const isExpired =
+        isLockedMarketStatus(current.status) &&
+        now - Number(current.claimedAt || current.createdAt || 0) >= CLAIM_EXPIRY_MS;
+      const wasLockedByUser =
+        isLockedMarketStatus(current.status) && current.claimedByUid === user.uid;
+
+      if (!isActiveMarketStatus(current.status) && !isExpired && !wasLockedByUser) {
+        throw new Error('This order was just locked by another buyer. Please pick another order.');
+      }
+
+      const nextClaimedAt =
+        wasLockedByUser && current.claimedAt && !isExpired ? current.claimedAt : now;
+      tx.update(itemRef, {
+        status: 'locked',
+        claimedByUid: user.uid,
+        claimedByName: user.name,
+        claimedAt: nextClaimedAt,
+      });
+      lockedResult = {
+        ...current,
+        id: marketOrderId,
+        status: 'locked',
+        claimedByUid: user.uid,
+        claimedByName: user.name,
+        claimedAt: nextClaimedAt,
+      };
+    });
+
+    if (!lockedResult) {
+      throw new Error('Could not lock this order.');
     }
-
-    const itemRef = ref(db, `marketOrders/${marketOrderId}`);
-    const preSnap = await withRtdbTimeout(get(itemRef));
-    if (!preSnap.exists()) throw new Error('Market order no longer exists.');
-    const preVal = preSnap.val() as Omit<MarketOrder, 'id'>;
-    if (preVal.sellerUid && preVal.sellerUid === user.uid) {
-      throw new Error('You cannot accept or buy your own sell order.');
-    }
-
-    const tx = await withRtdbTimeout(
-      runTransaction(itemRef, (current) => {
-        if (!current) return current;
-        if (current.sellerUid && current.sellerUid === user.uid) return;
-        const isExpired =
-          isLockedMarketStatus(current.status) &&
-          now - Number(current.claimedAt || current.createdAt || 0) >= CLAIM_EXPIRY_MS;
-        const wasLockedByUser =
-          isLockedMarketStatus(current.status) && current.claimedByUid === user.uid;
-
-        if (isActiveMarketStatus(current.status) || isExpired || wasLockedByUser) {
-          return {
-            ...current,
-            status: 'locked',
-            claimedByUid: user.uid,
-            claimedByName: user.name,
-            claimedAt:
-              wasLockedByUser && current.claimedAt && !isExpired ? current.claimedAt : now,
-          };
-        }
-        return;
-      })
-    );
-
-    if (!tx.committed || !tx.snapshot.exists()) {
-      throw new Error('This order was just locked by another buyer. Please pick another order.');
-    }
-
-    return { ...(tx.snapshot.val() as Omit<MarketOrder, 'id'>), id: marketOrderId };
+    return lockedResult;
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return claimMarketOrder(marketOrderId, user);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `marketOrders/${marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Could not lock this order.'));
   }
 }
 
 export async function releaseMarketOrder(marketOrderId: string, uid: string): Promise<void> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const item = store.marketOrders[marketOrderId];
-    if (!item) return;
-    if (isLockedMarketStatus(item.status) && item.claimedByUid === uid) {
-      item.status = item.sellerUid ? 'active' : 'available';
-      item.claimedByUid = '';
-      item.claimedByName = '';
-      item.claimedAt = undefined;
-      writeLocalStore(store);
-    }
-    return;
-  }
-
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   try {
-    const itemRef = ref(db, `marketOrders/${marketOrderId}`);
-    await withRtdbTimeout(
-      runTransaction(itemRef, (current) => {
-        if (!current) return current;
-        if (isLockedMarketStatus(current.status) && current.claimedByUid === uid) {
-          return {
-            ...current,
-            status: current.sellerUid ? 'active' : 'available',
-            claimedByUid: '',
-            claimedByName: '',
-            claimedAt: null,
-          };
-        }
-        return current;
-      })
-    );
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const itemRef = doc(firestoreDb, 'marketOrders', marketOrderId);
+      const snap = await tx.get(itemRef);
+      if (!snap.exists()) return;
+      const current = snap.data() as MarketOrder;
+      if (isLockedMarketStatus(current.status) && current.claimedByUid === uid) {
+        tx.update(itemRef, {
+          status: current.sellerUid ? 'active' : 'available',
+          claimedByUid: '',
+          claimedByName: '',
+        });
+      }
+    });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return releaseMarketOrder(marketOrderId, uid);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `marketOrders/${marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to release locked order.'));
   }
 }
 
@@ -3064,146 +3610,97 @@ export async function submitClaimedMarketOrder(input: {
   if (!isValidSafeImageUrl(screenshot)) {
     throw new Error('Please upload a payment screenshot or provide a valid image URL.');
   }
-
-  const now = Date.now();
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const marketItem = store.marketOrders[input.marketOrderId];
-    if (!marketItem) throw new Error('Market order not found.');
-    if (!isLockedMarketStatus(marketItem.status) || marketItem.claimedByUid !== input.user.uid) {
-      throw new Error('Order lock expired or claimed by another user.');
-    }
-
-    const orderId = generateId('ORD');
-    const isSellerOrder = Boolean(marketItem.sellerUid);
-    const nextOrderStatus: OrderStatus = isSellerOrder ? 'payment_submitted' : 'pending';
-
-    marketItem.utrNumber = utrNumber;
-    if (payerUpiId) marketItem.payerUpiId = payerUpiId;
-    marketItem.proofImageBase64 = screenshot;
-    marketItem.paymentScreenshot = screenshot;
-    marketItem.paymentSubmittedAt = now;
-    marketItem.buyerOrderId = orderId;
-    marketItem.status = isSellerOrder ? 'payment_submitted' : 'completed';
-
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      type: 'BUY',
-      amount: marketItem.amount,
-      commissionRate: marketItem.commissionRate,
-      commissionAmount: marketItem.commissionAmount,
-      totalPayout: marketItem.totalReturn,
-      utrNumber,
-      ...(payerUpiId ? { payerUpiId } : {}),
-      proofImageBase64: screenshot,
-      paymentScreenshot: screenshot,
-      status: nextOrderStatus,
-      createdAt: marketItem.claimedAt || now,
-      paymentSubmittedAt: now,
-      marketOrderId: input.marketOrderId,
-      ...(marketItem.sellerUid ? { sellerUid: marketItem.sellerUid } : {}),
-      ...(marketItem.sellerName ? { sellerName: marketItem.sellerName } : {}),
-      ...(marketItem.sellerOrderId ? { sellerOrderId: marketItem.sellerOrderId } : {}),
-    };
-    store.orders[orderId] = orderBody;
-
-    if (marketItem.sellerOrderId && store.orders[marketItem.sellerOrderId]) {
-      const sellerOrder = store.orders[marketItem.sellerOrderId];
-      sellerOrder.status = 'payment_submitted';
-      sellerOrder.utrNumber = utrNumber;
-      sellerOrder.proofImageBase64 = screenshot;
-      sellerOrder.paymentScreenshot = screenshot;
-      sellerOrder.paymentSubmittedAt = now;
-      sellerOrder.buyerUid = input.user.uid;
-      sellerOrder.buyerName = input.user.name;
-      sellerOrder.buyerOrderId = orderId;
-    }
-
-    writeLocalStore(store);
-    return { orderId, ...orderBody };
+  if (screenshot.length > 890000) {
+    throw new Error('Payment screenshot is too large. Please upload a smaller image.');
   }
+
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const now = Date.now();
+  const orderId = generateId('ORD');
+
+  let createdOrder: OrderRecord | null = null;
 
   try {
-    const marketRef = ref(db, `marketOrders/${input.marketOrderId}`);
-    const marketSnap = await withRtdbTimeout(get(marketRef));
-    if (!marketSnap.exists()) throw new Error('Market order not found.');
-    const marketItem = marketSnap.val() as Omit<MarketOrder, 'id'>;
-    if (!isLockedMarketStatus(marketItem.status) || marketItem.claimedByUid !== input.user.uid) {
-      throw new Error('Order lock expired or is no longer locked by you.');
-    }
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const marketRef = doc(firestoreDb, 'marketOrders', input.marketOrderId);
+      const marketSnap = await tx.get(marketRef);
+      if (!marketSnap.exists()) throw new Error('Market order not found.');
+      const marketItem = marketSnap.data() as MarketOrder;
+      if (!isLockedMarketStatus(marketItem.status) || marketItem.claimedByUid !== input.user.uid) {
+        throw new Error('Order lock expired or is no longer locked by you.');
+      }
 
-    const isSellerOrder = Boolean(marketItem.sellerUid);
-    const nextOrderStatus: OrderStatus = isSellerOrder ? 'payment_submitted' : 'pending';
+      const sellerOrderRef = marketItem.sellerOrderId
+        ? doc(firestoreDb, 'orders', marketItem.sellerOrderId)
+        : null;
+      const sellerOrderSnap = sellerOrderRef ? await tx.get(sellerOrderRef) : null;
 
-    const newOrderRef = push(ref(db, 'orders'));
-    const orderId = newOrderRef.key;
-    if (!orderId) throw new Error('Could not allocate order ID.');
+      const isSellerOrder = Boolean(marketItem.sellerUid);
+      const nextOrderStatus: OrderStatus = isSellerOrder ? 'payment_submitted' : 'pending';
 
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      type: 'BUY',
-      amount: marketItem.amount,
-      commissionRate: marketItem.commissionRate,
-      commissionAmount: marketItem.commissionAmount,
-      totalPayout: marketItem.totalReturn,
-      utrNumber,
-      ...(payerUpiId ? { payerUpiId } : {}),
-      proofImageBase64: screenshot,
-      paymentScreenshot: screenshot,
-      status: nextOrderStatus,
-      createdAt: marketItem.claimedAt || now,
-      paymentSubmittedAt: now,
-      marketOrderId: input.marketOrderId,
-      ...(marketItem.sellerUid ? { sellerUid: marketItem.sellerUid } : {}),
-      ...(marketItem.sellerName ? { sellerName: marketItem.sellerName } : {}),
-      ...(marketItem.sellerOrderId ? { sellerOrderId: marketItem.sellerOrderId } : {}),
-    };
-
-    await withRtdbTimeout(set(newOrderRef, orderBody));
-    await withRtdbTimeout(
-      update(marketRef, {
+      const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+        uid: input.user.uid,
+        userName: input.user.name,
+        userMobile: input.user.mobile,
+        type: 'BUY',
+        amount: marketItem.amount,
+        commissionRate: marketItem.commissionRate,
+        commissionAmount: marketItem.commissionAmount,
+        totalPayout: marketItem.totalReturn,
         utrNumber,
-        ...(payerUpiId ? { payerUpiId } : {}),
+        payerUpiId: payerUpiId || undefined,
         proofImageBase64: screenshot,
         paymentScreenshot: screenshot,
+        status: nextOrderStatus,
+        createdAt: marketItem.claimedAt || now,
         paymentSubmittedAt: now,
-        buyerOrderId: orderId,
-        status: isSellerOrder ? 'payment_submitted' : 'completed',
-      })
-    );
+        marketOrderId: input.marketOrderId,
+        sellerUid: marketItem.sellerUid || undefined,
+        sellerName: marketItem.sellerName || undefined,
+        sellerOrderId: marketItem.sellerOrderId || undefined,
+      });
 
-    if (marketItem.sellerOrderId) {
-      const sellerOrderRef = ref(db, `orders/${marketItem.sellerOrderId}`);
-      const sellerOrderSnap = await withRtdbTimeout(get(sellerOrderRef));
-      if (sellerOrderSnap.exists()) {
-        await withRtdbTimeout(
-          update(sellerOrderRef, {
-            status: 'payment_submitted',
-            utrNumber,
-            proofImageBase64: screenshot,
-            paymentScreenshot: screenshot,
-            paymentSubmittedAt: now,
-            buyerUid: input.user.uid,
-            buyerName: input.user.name,
-            buyerOrderId: orderId,
-          })
-        );
+      tx.set(doc(firestoreDb, 'orders', orderId), stripUndefined({ orderId, ...orderBody }));
+      tx.update(
+        marketRef,
+        stripUndefined({
+          utrNumber,
+          payerUpiId: payerUpiId || undefined,
+          proofImageBase64: screenshot,
+          paymentScreenshot: screenshot,
+          paymentSubmittedAt: now,
+          buyerOrderId: orderId,
+          status: isSellerOrder ? 'payment_submitted' : 'completed',
+        })
+      );
+
+      if (sellerOrderRef && sellerOrderSnap?.exists()) {
+        tx.update(sellerOrderRef, {
+          status: 'payment_submitted',
+          utrNumber,
+          proofImageBase64: screenshot,
+          paymentScreenshot: screenshot,
+          paymentSubmittedAt: now,
+          buyerUid: input.user.uid,
+          buyerName: input.user.name,
+          buyerOrderId: orderId,
+        });
       }
-    }
 
-    return { orderId, ...orderBody };
+      createdOrder = { orderId, ...orderBody };
+    });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return submitClaimedMarketOrder(input);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `marketOrders/${input.marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to submit payment proof.'));
   }
+
+  if (!createdOrder) {
+    throw new Error('Could not record submitted order.');
+  }
+  return createdOrder;
 }
 
 export async function releaseEscrowBySeller(input: {
@@ -3823,147 +4320,90 @@ export async function expireClaimedMarketOrder(
   user: UserRecord,
   fallbackOrder?: MarketOrder
 ): Promise<OrderRecord> {
-  const db = getRealtimeDb();
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   const existingOrders = await getUserOrders(user.uid);
+  const now = Date.now();
+  const expOrderId = generateId('EXP');
 
-  if (!db) {
-    const store = readLocalStore();
-    const marketItem = store.marketOrders[marketOrderId] || fallbackOrder;
-    const claimTs = Number(
-      (store.marketOrders[marketOrderId]?.claimedByUid === user.uid
-        ? store.marketOrders[marketOrderId]?.claimedAt
-        : undefined) ||
-        fallbackOrder?.claimedAt ||
-        0
-    );
-
-    const alreadyRecorded = existingOrders.find(
-      (o) =>
-        o.marketOrderId === marketOrderId &&
-        (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired')
-    );
-
-    if (
-      store.marketOrders[marketOrderId] &&
-      isLockedMarketStatus(store.marketOrders[marketOrderId].status) &&
-      store.marketOrders[marketOrderId].claimedByUid === user.uid
-    ) {
-      store.marketOrders[marketOrderId].status = store.marketOrders[marketOrderId].sellerUid
-        ? 'active'
-        : 'available';
-      store.marketOrders[marketOrderId].claimedByUid = '';
-      store.marketOrders[marketOrderId].claimedByName = '';
-      store.marketOrders[marketOrderId].claimedAt = undefined;
-      writeLocalStore(store);
-    }
-
-    if (alreadyRecorded) {
-      return alreadyRecorded;
-    }
-
-    if (!marketItem) {
-      throw new Error('Market order not found.');
-    }
-
-    const orderId = generateId('EXP');
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: user.uid,
-      userName: user.name,
-      userMobile: user.mobile,
-      type: 'BUY',
-      amount: marketItem.amount,
-      commissionRate: marketItem.commissionRate,
-      commissionAmount: marketItem.commissionAmount,
-      totalPayout: marketItem.totalReturn,
-      utrNumber: '',
-      proofImageBase64: '',
-      status: 'expired',
-      createdAt: Date.now(),
-      marketOrderId,
-      marketClaimedAt: claimTs || Date.now(),
-      ...(marketItem.sellerUid ? { sellerUid: marketItem.sellerUid } : {}),
-      ...(marketItem.sellerOrderId ? { sellerOrderId: marketItem.sellerOrderId } : {}),
-    };
-    store.orders[orderId] = orderBody;
-    writeLocalStore(store);
-    return { orderId, ...orderBody };
-  }
+  let resultOrder: OrderRecord | null = null;
 
   try {
-    const marketRef = ref(db, `marketOrders/${marketOrderId}`);
-    const marketSnap = await withRtdbTimeout(get(marketRef));
-    const marketItem = marketSnap.exists()
-      ? (marketSnap.val() as Omit<MarketOrder, 'id'>)
-      : fallbackOrder;
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const marketRef = doc(firestoreDb, 'marketOrders', marketOrderId);
+      const marketSnap = await tx.get(marketRef);
+      const marketItem = marketSnap.exists()
+        ? (marketSnap.data() as Omit<MarketOrder, 'id'>)
+        : fallbackOrder;
 
-    const claimTs = Number(
-      (marketSnap.exists() && marketItem?.claimedByUid === user.uid
-        ? marketItem.claimedAt
-        : undefined) ||
-        fallbackOrder?.claimedAt ||
-        0
-    );
+      const claimTs = Number(
+        (marketSnap.exists() && marketItem?.claimedByUid === user.uid
+          ? marketItem.claimedAt
+          : undefined) ||
+          fallbackOrder?.claimedAt ||
+          0
+      );
 
-    const alreadyRecorded = existingOrders.find(
-      (o) =>
-        o.marketOrderId === marketOrderId &&
-        (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired')
-    );
+      const alreadyRecorded = existingOrders.find(
+        (o) =>
+          o.marketOrderId === marketOrderId &&
+          (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired')
+      );
 
-    if (
-      marketSnap.exists() &&
-      marketItem &&
-      isLockedMarketStatus(marketItem.status) &&
-      marketItem.claimedByUid === user.uid
-    ) {
-      await withRtdbTimeout(
-        update(marketRef, {
+      if (
+        marketSnap.exists() &&
+        marketItem &&
+        isLockedMarketStatus(marketItem.status) &&
+        marketItem.claimedByUid === user.uid
+      ) {
+        tx.update(marketRef, {
           status: marketItem.sellerUid ? 'active' : 'available',
           claimedByUid: '',
           claimedByName: '',
-          claimedAt: null,
-        })
-      );
-    }
+        });
+      }
 
-    if (alreadyRecorded) {
-      return alreadyRecorded;
-    }
+      if (alreadyRecorded) {
+        resultOrder = alreadyRecorded;
+        return;
+      }
 
-    if (!marketItem) {
+      if (!marketItem) {
+        throw new Error('Market order not found.');
+      }
+
+      const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+        uid: user.uid,
+        userName: user.name,
+        userMobile: user.mobile,
+        type: 'BUY',
+        amount: marketItem.amount,
+        commissionRate: marketItem.commissionRate,
+        commissionAmount: marketItem.commissionAmount,
+        totalPayout: marketItem.totalReturn,
+        utrNumber: '',
+        proofImageBase64: '',
+        status: 'expired',
+        createdAt: now,
+        marketOrderId,
+        marketClaimedAt: claimTs || now,
+        sellerUid: marketItem.sellerUid || undefined,
+        sellerOrderId: marketItem.sellerOrderId || undefined,
+      });
+
+      tx.set(doc(firestoreDb, 'orders', expOrderId), stripUndefined({ orderId: expOrderId, ...orderBody }));
+      resultOrder = { orderId: expOrderId, ...orderBody };
+    });
+
+    if (!resultOrder) {
       throw new Error('Market order not found.');
     }
-
-    const orderBody: Omit<OrderRecord, 'orderId'> = {
-      uid: user.uid,
-      userName: user.name,
-      userMobile: user.mobile,
-      type: 'BUY',
-      amount: marketItem.amount,
-      commissionRate: marketItem.commissionRate,
-      commissionAmount: marketItem.commissionAmount,
-      totalPayout: marketItem.totalReturn,
-      utrNumber: '',
-      proofImageBase64: '',
-      status: 'expired',
-      createdAt: Date.now(),
-      marketOrderId,
-      marketClaimedAt: claimTs || Date.now(),
-      ...(marketItem.sellerUid ? { sellerUid: marketItem.sellerUid } : {}),
-      ...(marketItem.sellerOrderId ? { sellerOrderId: marketItem.sellerOrderId } : {}),
-    };
-
-    const newOrderRef = push(ref(db, 'orders'));
-    const orderId = newOrderRef.key;
-    if (!orderId) throw new Error('Could not allocate expired order ID.');
-    await withRtdbTimeout(set(newOrderRef, orderBody));
-    return { orderId, ...orderBody };
+    return resultOrder;
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return expireClaimedMarketOrder(marketOrderId, user, fallbackOrder);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `marketOrders/${marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to expire claimed order.'));
   }
 }
 
@@ -3981,69 +4421,58 @@ export async function submitLateOrderProof(input: {
   if (!isValidSafeImageUrl(screenshot)) {
     throw new Error('Please upload a payment screenshot or provide a valid image URL.');
   }
-
-  const lateSubmittedAt = Date.now();
-  const db = getRealtimeDb();
-
-  if (!db) {
-    const store = readLocalStore();
-    const order = store.orders[input.orderId];
-    if (!order) throw new Error('Order not found.');
-    if (order.uid !== input.uid) throw new Error('Unauthorized order access.');
-    if (order.status !== 'expired') {
-      throw new Error('Only expired orders can use late proof submission.');
-    }
-
-    order.utrNumber = utrNumber;
-    order.proofImageBase64 = screenshot;
-    order.paymentScreenshot = screenshot;
-    order.status = 'pending';
-    order.isLateSubmission = true;
-    order.lateSubmittedAt = lateSubmittedAt;
-    writeLocalStore(store);
-    return { orderId: input.orderId, ...order };
+  if (screenshot.length > 890000) {
+    throw new Error('Payment screenshot is too large. Please upload a smaller image.');
   }
 
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const lateSubmittedAt = Date.now();
+  let updatedOrder: OrderRecord | null = null;
+
   try {
-    const orderRef = ref(db, `orders/${input.orderId}`);
-    const orderSnap = await withRtdbTimeout(get(orderRef));
-    if (!orderSnap.exists()) throw new Error('Order not found.');
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'orders', input.orderId);
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) throw new Error('Order not found.');
+      const existing = snap.data() as Omit<OrderRecord, 'orderId'>;
+      if (existing.uid !== input.uid) {
+        throw new Error('Unauthorized order access.');
+      }
+      if (existing.status !== 'expired') {
+        throw new Error('Only expired orders can use late proof submission.');
+      }
 
-    const existing = orderSnap.val() as Omit<OrderRecord, 'orderId'>;
-    if (existing.uid !== input.uid) {
-      throw new Error('Unauthorized order access.');
-    }
-    if (existing.status !== 'expired') {
-      throw new Error('Only expired orders can use late proof submission.');
-    }
-
-    await withRtdbTimeout(
-      update(orderRef, {
+      tx.update(orderRef, {
         utrNumber,
         proofImageBase64: screenshot,
         paymentScreenshot: screenshot,
         status: 'pending',
         isLateSubmission: true,
         lateSubmittedAt,
-      })
-    );
+      });
 
-    return {
-      orderId: input.orderId,
-      ...existing,
-      utrNumber,
-      proofImageBase64: screenshot,
-      paymentScreenshot: screenshot,
-      status: 'pending',
-      isLateSubmission: true,
-      lateSubmittedAt,
-    };
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return submitLateOrderProof(input);
+      updatedOrder = {
+        ...existing,
+        orderId: input.orderId,
+        utrNumber,
+        proofImageBase64: screenshot,
+        paymentScreenshot: screenshot,
+        status: 'pending',
+        isLateSubmission: true,
+        lateSubmittedAt,
+      };
+    });
+
+    if (!updatedOrder) {
+      throw new Error('Order not found.');
     }
-    throw err;
+    return updatedOrder;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${input.orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to submit late payment proof.'));
   }
 }
 
@@ -4051,106 +4480,81 @@ export async function cancelOwnSellOrder(input: {
   marketOrderId: string;
   sellerUid: string;
 }): Promise<{ newWalletBalance: number; newFrozenBalance: number }> {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   const now = Date.now();
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const marketItem = store.marketOrders[input.marketOrderId];
-    if (!marketItem) throw new Error('Market order not found.');
-    if (marketItem.sellerUid !== input.sellerUid) {
-      throw new Error('You can only cancel your own sell orders.');
-    }
-    if (!isActiveMarketStatus(marketItem.status)) {
-      throw new Error(
-        'Cannot cancel this order because a buyer has already locked or paid for it.'
-      );
-    }
-
-    const seller = store.users[input.sellerUid];
-    if (!seller) throw new Error('Seller account not found.');
-
-    const amount = Number(marketItem.amount || 0);
-    const newFrozenBalance = Math.max(0, Number(seller.frozenBalance || 0) - amount);
-    const newWalletBalance = Math.round((Number(seller.walletBalance || 0) + amount) * 100) / 100;
-
-    seller.frozenBalance = newFrozenBalance;
-    seller.walletBalance = newWalletBalance;
-    marketItem.status = 'cancelled';
-
-    if (marketItem.sellerOrderId && store.orders[marketItem.sellerOrderId]) {
-      store.orders[marketItem.sellerOrderId].status = 'cancelled';
-    }
-
-    appendTransactionLocal(store, {
-      uid: input.sellerUid,
-      type: 'sell_refund',
-      title: `Sell Order Cancelled & Refunded (+₹${amount.toLocaleString('en-IN')})`,
-      amount,
-      balanceAfter: newWalletBalance,
-      orderId: marketItem.sellerOrderId || input.marketOrderId,
-      createdAt: now,
-    });
-
-    writeLocalStore(store);
-    return { newWalletBalance, newFrozenBalance };
-  }
+  const txId = generateId('TXN');
+  let newWalletBalance = 0;
+  let newFrozenBalance = 0;
 
   try {
-    const marketRef = ref(db, `marketOrders/${input.marketOrderId}`);
-    const marketSnap = await withRtdbTimeout(get(marketRef));
-    if (!marketSnap.exists()) throw new Error('Market order not found.');
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const marketRef = doc(firestoreDb, 'marketOrders', input.marketOrderId);
+      const marketSnap = await tx.get(marketRef);
+      if (!marketSnap.exists()) throw new Error('Market order not found.');
 
-    const marketItem = marketSnap.val() as Omit<MarketOrder, 'id'>;
-    if (marketItem.sellerUid !== input.sellerUid) {
-      throw new Error('You can only cancel your own sell orders.');
-    }
-    if (!isActiveMarketStatus(marketItem.status)) {
-      throw new Error(
-        'Cannot cancel this order because a buyer has already locked or paid for it.'
+      const marketItem = marketSnap.data() as Omit<MarketOrder, 'id'>;
+      if (marketItem.sellerUid !== input.sellerUid) {
+        throw new Error('You can only cancel your own sell orders.');
+      }
+      if (!isActiveMarketStatus(marketItem.status)) {
+        throw new Error(
+          'Cannot cancel this order because a buyer has already locked or paid for it.'
+        );
+      }
+
+      const sellerRef = doc(firestoreDb, 'users', input.sellerUid);
+      const sellerSnap = await tx.get(sellerRef);
+      if (!sellerSnap.exists()) throw new Error('Seller account not found.');
+      const sellerData = normalizeUserRecord(
+        input.sellerUid,
+        sellerSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
       );
-    }
 
-    const sellerRef = ref(db, `users/${input.sellerUid}`);
-    const sellerSnap = await withRtdbTimeout(get(sellerRef));
-    if (!sellerSnap.exists()) throw new Error('Seller account not found.');
-    const sellerData = sellerSnap.val() as Omit<UserRecord, 'uid'>;
+      const sellerOrderRef = marketItem.sellerOrderId
+        ? doc(firestoreDb, 'orders', marketItem.sellerOrderId)
+        : null;
+      const sellerOrderSnap = sellerOrderRef ? await tx.get(sellerOrderRef) : null;
 
-    const amount = Number(marketItem.amount || 0);
-    const newFrozenBalance = Math.max(0, Number(sellerData.frozenBalance || 0) - amount);
-    const newWalletBalance =
-      Math.round((Number(sellerData.walletBalance || 0) + amount) * 100) / 100;
+      const amount = Math.round(Number(marketItem.amount || 0) * 100) / 100;
+      const currentWallet = Number(sellerData.walletBalance || 0);
+      const currentFrozen = Number(sellerData.frozenBalance || 0);
+      const totalHeldPool = currentWallet + currentFrozen;
 
-    await withRtdbTimeout(update(marketRef, { status: 'cancelled' }));
-    await withRtdbTimeout(
-      update(sellerRef, {
-        frozenBalance: newFrozenBalance,
+      newFrozenBalance = Math.round(Math.max(0, currentFrozen - amount) * 100) / 100;
+      newWalletBalance = Math.round((totalHeldPool - newFrozenBalance) * 100) / 100;
+
+      tx.update(marketRef, { status: 'cancelled' });
+      tx.update(sellerRef, {
+        balance: newWalletBalance,
         walletBalance: newWalletBalance,
-      })
-    );
+        frozenBalance: newFrozenBalance,
+      });
 
-    if (marketItem.sellerOrderId) {
-      await withRtdbTimeout(
-        update(ref(db, `orders/${marketItem.sellerOrderId}`), { status: 'cancelled' })
+      if (sellerOrderRef && sellerOrderSnap?.exists()) {
+        tx.update(sellerOrderRef, { status: 'cancelled' });
+      }
+
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: input.sellerUid,
+          type: 'sell_refund',
+          title: `Sell Order Cancelled & Refunded (+₹${amount.toLocaleString('en-IN')})`,
+          amount,
+          balanceAfter: newWalletBalance,
+          orderId: marketItem.sellerOrderId || input.marketOrderId,
+          createdAt: now,
+        })
       );
-    }
-
-    await appendTransactionRtdb(db, {
-      uid: input.sellerUid,
-      type: 'sell_refund',
-      title: `Sell Order Cancelled & Refunded (+₹${amount.toLocaleString('en-IN')})`,
-      amount,
-      balanceAfter: newWalletBalance,
-      orderId: marketItem.sellerOrderId || input.marketOrderId,
-      createdAt: now,
     });
 
     return { newWalletBalance, newFrozenBalance };
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return cancelOwnSellOrder(input);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `marketOrders/${input.marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Could not cancel sell order.'));
   }
 }
 
@@ -4158,184 +4562,120 @@ export async function adminCancelMarketOrder(marketOrderId: string): Promise<{
   refundedSellerName?: string;
   refundedAmount: number;
 }> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
   const now = Date.now();
-  const db = getRealtimeDb();
-
-  if (!db) {
-    const store = readLocalStore();
-    const marketItem = store.marketOrders[marketOrderId];
-    if (!marketItem) throw new Error('Market order not found.');
-    if (marketItem.status === 'completed') {
-      throw new Error('Completed orders cannot be cancelled (use Delete Order for cleanup).');
-    }
-    if (marketItem.status === 'cancelled' || marketItem.status === 'cancelled_by_admin') {
-      throw new Error('This order has already been cancelled.');
-    }
-
-    const amount = Number(marketItem.amount || 0);
-    let refundedAmount = 0;
-    let refundedSellerName: string | undefined;
-
-    if (marketItem.sellerUid && store.users[marketItem.sellerUid]) {
-      const seller = store.users[marketItem.sellerUid];
-      if (marketItem.status === 'under_appeal') {
-        seller.appealHoldBalance = Math.max(
-          0,
-          Number(seller.appealHoldBalance || 0) - amount
-        );
-      } else {
-        seller.frozenBalance = Math.max(0, Number(seller.frozenBalance || 0) - amount);
-      }
-      const nextWallet = Math.round((Number(seller.walletBalance || 0) + amount) * 100) / 100;
-      seller.walletBalance = nextWallet;
-      refundedAmount = amount;
-      refundedSellerName = marketItem.sellerName || seller.name;
-      appendTransactionLocal(store, {
-        uid: marketItem.sellerUid,
-        type: 'sell_refund',
-        title: `Market Order Cancelled by Admin (+₹${amount.toLocaleString('en-IN')})`,
-        amount,
-        balanceAfter: nextWallet,
-        orderId: marketItem.sellerOrderId || marketOrderId,
-        createdAt: now,
-      });
-    }
-
-    if (marketItem.appealId && store.appeals[marketItem.appealId]) {
-      const appeal = store.appeals[marketItem.appealId];
-      if (appeal.status === 'open') {
-        appeal.status = 'resolved_seller';
-        appeal.resolvedAt = now;
-        appeal.resolutionNote = 'Cancelled by Admin (Refunded to Seller)';
-      }
-    }
-
-    marketItem.status = 'cancelled_by_admin';
-
-    if (marketItem.sellerOrderId && store.orders[marketItem.sellerOrderId]) {
-      store.orders[marketItem.sellerOrderId].status = 'cancelled';
-    }
-    if (marketItem.buyerOrderId && store.orders[marketItem.buyerOrderId]) {
-      store.orders[marketItem.buyerOrderId].status = 'rejected';
-    }
-
-    writeLocalStore(store);
-    return { refundedSellerName, refundedAmount };
-  }
+  let refundedAmount = 0;
+  let refundedSellerName: string | undefined;
 
   try {
-    const marketRef = ref(db, `marketOrders/${marketOrderId}`);
-    const marketSnap = await withRtdbTimeout(get(marketRef));
-    if (!marketSnap.exists()) throw new Error('Market order not found.');
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const marketRef = doc(firestoreDb, 'marketOrders', marketOrderId);
+      const marketSnap = await tx.get(marketRef);
+      if (!marketSnap.exists()) throw new Error('Market order not found.');
 
-    const marketItem = marketSnap.val() as Omit<MarketOrder, 'id'>;
-    if (marketItem.status === 'completed') {
-      throw new Error('Completed orders cannot be cancelled (use Delete Order for cleanup).');
-    }
-    if (marketItem.status === 'cancelled' || marketItem.status === 'cancelled_by_admin') {
-      throw new Error('This order has already been cancelled.');
-    }
+      const marketItem = marketSnap.data() as Omit<MarketOrder, 'id'>;
+      if (marketItem.status === 'completed') {
+        throw new Error('Completed orders cannot be cancelled (use Delete Order for cleanup).');
+      }
+      if (marketItem.status === 'cancelled' || marketItem.status === 'cancelled_by_admin') {
+        throw new Error('This order has already been cancelled.');
+      }
 
-    const amount = Number(marketItem.amount || 0);
-    let refundedAmount = 0;
-    let refundedSellerName: string | undefined;
+      const sellerRef = marketItem.sellerUid ? doc(firestoreDb, 'users', marketItem.sellerUid) : null;
+      const sellerSnap = sellerRef ? await tx.get(sellerRef) : null;
+      const sellerOrderRef = marketItem.sellerOrderId
+        ? doc(firestoreDb, 'orders', marketItem.sellerOrderId)
+        : null;
+      const sellerOrderSnap = sellerOrderRef ? await tx.get(sellerOrderRef) : null;
+      const buyerOrderRef = marketItem.buyerOrderId
+        ? doc(firestoreDb, 'orders', marketItem.buyerOrderId)
+        : null;
+      const buyerOrderSnap = buyerOrderRef ? await tx.get(buyerOrderRef) : null;
 
-    if (marketItem.sellerUid) {
-      const sellerRef = ref(db, `users/${marketItem.sellerUid}`);
-      const sellerSnap = await withRtdbTimeout(get(sellerRef));
-      if (sellerSnap.exists()) {
-        const sellerData = sellerSnap.val() as Omit<UserRecord, 'uid'>;
-        const nextWallet =
-          Math.round((Number(sellerData.walletBalance || 0) + amount) * 100) / 100;
-        const updates: Partial<UserRecord> = {
-          walletBalance: nextWallet,
-        };
+      const amount = Math.round(Number(marketItem.amount || 0) * 100) / 100;
+
+      if (sellerRef && sellerSnap?.exists()) {
+        const sellerData = normalizeUserRecord(
+          sellerRef.id,
+          sellerSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+        );
+        const nextWallet = Math.round((Number(sellerData.walletBalance || 0) + amount) * 100) / 100;
+
         if (marketItem.status === 'under_appeal') {
-          updates.appealHoldBalance = Math.max(
+          const nextAppealHold = Math.max(
             0,
-            Number(sellerData.appealHoldBalance || 0) - amount
+            Math.round((Number(sellerData.appealHoldBalance || 0) - amount) * 100) / 100
           );
+          tx.update(sellerRef, {
+            balance: increment(amount),
+            walletBalance: increment(amount),
+            appealHoldBalance: nextAppealHold,
+          });
         } else {
-          updates.frozenBalance = Math.max(0, Number(sellerData.frozenBalance || 0) - amount);
+          const nextFrozen = Math.max(
+            0,
+            Math.round((Number(sellerData.frozenBalance || 0) - amount) * 100) / 100
+          );
+          tx.update(sellerRef, {
+            balance: increment(amount),
+            walletBalance: increment(amount),
+            frozenBalance: nextFrozen,
+          });
         }
-        await withRtdbTimeout(update(sellerRef, updates));
-        await appendTransactionRtdb(db, {
-          uid: marketItem.sellerUid,
-          type: 'sell_refund',
-          title: `Market Order Cancelled by Admin (+₹${amount.toLocaleString('en-IN')})`,
-          amount,
-          balanceAfter: nextWallet,
-          orderId: marketItem.sellerOrderId || marketOrderId,
-          createdAt: now,
-        });
+
+        const txId = generateId('TXN');
+        tx.set(
+          doc(firestoreDb, 'transactions', txId),
+          buildFirestoreTransactionPayload(txId, {
+            uid: sellerRef.id,
+            type: 'sell_refund',
+            title: `Market Order Cancelled by Admin (+₹${amount.toLocaleString('en-IN')})`,
+            message: `Sell listing ₹${amount.toLocaleString('en-IN')} was cancelled by Admin and refunded to your wallet.`,
+            status: 'info',
+            amount,
+            balanceAfter: nextWallet,
+            orderId: marketItem.sellerOrderId || marketOrderId,
+            createdAt: now,
+          })
+        );
+
         refundedAmount = amount;
         refundedSellerName = marketItem.sellerName || sellerData.name;
       }
-    }
 
-    if (marketItem.appealId) {
-      const appealRef = ref(db, `appeals/${marketItem.appealId}`);
-      const appealSnap = await withRtdbTimeout(get(appealRef));
-      if (appealSnap.exists()) {
-        const appealData = appealSnap.val() as Omit<AppealRecord, 'id'>;
-        if (appealData.status === 'open') {
-          await withRtdbTimeout(
-            update(appealRef, {
-              status: 'resolved_seller',
-              resolvedAt: now,
-              resolutionNote: 'Cancelled by Admin (Refunded to Seller)',
-            })
-          );
-        }
+      tx.update(marketRef, { status: 'cancelled_by_admin' });
+
+      if (sellerOrderRef && sellerOrderSnap?.exists()) {
+        tx.update(sellerOrderRef, { status: 'cancelled', rejectedAt: now });
       }
-    }
-
-    await withRtdbTimeout(update(marketRef, { status: 'cancelled_by_admin' }));
-
-    if (marketItem.sellerOrderId) {
-      await withRtdbTimeout(
-        update(ref(db, `orders/${marketItem.sellerOrderId}`), { status: 'cancelled' })
-      );
-    }
-    if (marketItem.buyerOrderId) {
-      await withRtdbTimeout(
-        update(ref(db, `orders/${marketItem.buyerOrderId}`), { status: 'rejected' })
-      );
-    }
+      if (buyerOrderRef && buyerOrderSnap?.exists()) {
+        tx.update(buyerOrderRef, { status: 'rejected', rejectedAt: now });
+      }
+    });
 
     return { refundedSellerName, refundedAmount };
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return adminCancelMarketOrder(marketOrderId);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `marketOrders/${marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Could not cancel market order.'));
   }
 }
 
 export async function adminDeleteMarketOrder(marketOrderId: string): Promise<void> {
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    if (!store.marketOrders[marketOrderId]) {
-      throw new Error('Market order not found.');
-    }
-    delete store.marketOrders[marketOrderId];
-    writeLocalStore(store);
-    return;
-  }
-
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const marketRef = doc(firestoreDb, 'marketOrders', marketOrderId);
   try {
-    const marketRef = ref(db, `marketOrders/${marketOrderId}`);
-    const snap = await withRtdbTimeout(get(marketRef));
+    const snap = await getDoc(marketRef);
     if (!snap.exists()) throw new Error('Market order not found.');
-    await withRtdbTimeout(set(marketRef, null));
+    await deleteDoc(marketRef);
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return adminDeleteMarketOrder(marketOrderId);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.DELETE, `marketOrders/${marketOrderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Could not delete market order.'));
   }
 }
 
@@ -4657,49 +4997,44 @@ export async function getTeamSummary(user: UserRecord): Promise<TeamSummary> {
 
 function encodeTxidKey(normalizedTxid: string): string {
   const bytes = new TextEncoder().encode(normalizedTxid);
-  return Array.from(bytes)
+  const hex = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+  if (hex.length <= 128) return hex;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < normalizedTxid.length; i++) {
+    const c = normalizedTxid.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  const suffix = `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+  return `${hex.slice(0, 112)}${suffix}`;
 }
 
 export async function getUserTokenLogs(uid: string): Promise<TokenHistoryEntry[]> {
   if (!uid) return [];
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    return Object.entries(store.tokenLogs)
-      .filter(([, log]) => log && log.uid === uid)
-      .map(([id, log]) => ({ id, ...log }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-  }
-
-  try {
-    try {
-      const q = query(ref(db, 'tokenLogs'), orderByChild('uid'), equalTo(uid));
-      const snap = await withRtdbTimeout(get(q));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<TokenHistoryEntry, 'id'>>;
-      return Object.entries(val || {})
-        .filter(([, log]) => Boolean(log))
-        .map(([id, log]) => ({ id, ...log }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    } catch (queryErr) {
-      if (shouldFallbackToLocalStore(queryErr)) throw queryErr;
-      const snap = await withRtdbTimeout(get(ref(db, 'tokenLogs')));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<TokenHistoryEntry, 'id'>>;
-      return Object.entries(val || {})
-        .filter(([, log]) => log && log.uid === uid)
-        .map(([id, log]) => ({ id, ...log }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  const txs = await getUserTransactions(uid);
+  const mapped: TokenHistoryEntry[] = [];
+  for (const tx of txs) {
+    if (
+      tx.type === 'welcome_bonus' ||
+      tx.type === 'usdt_credit' ||
+      tx.type === 'referral_commission' ||
+      tx.type === 'admin_credit' ||
+      tx.type === 'buy_credit'
+    ) {
+      mapped.push({
+        id: tx.id,
+        uid: tx.uid,
+        title: tx.title,
+        amount: Math.abs(Number(tx.amount || 0)),
+        createdAt: Number(tx.createdAt || 0),
+        kind: tx.type === 'welcome_bonus' ? 'bonus' : tx.type,
+      });
     }
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getUserTokenLogs(uid);
-    }
-    throw err;
   }
+  return mapped.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
 
 export async function getUsdtDepositConfig(): Promise<UsdtDepositConfig> {
@@ -4941,194 +5276,135 @@ export async function submitUsdtOrder(input: {
   if (rawTxid.length < 8 || /\s/.test(rawTxid)) {
     throw new Error('Please enter a valid Transaction Hash (TXID) without spaces.');
   }
+  if (rawTxid.length > 180) {
+    throw new Error('TXID is too long.');
+  }
   if (!isValidSafeImageUrl(screenshotUrl)) {
     throw new Error('Please upload a valid payment screenshot before submitting.');
   }
+  if (screenshotUrl.length > 890000) {
+    throw new Error('Screenshot file is too large. Please upload a smaller image.');
+  }
 
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
   const config = await getUsdtDepositConfig();
   const rateInr = Number(config.rateInr || 117);
   const calculatedInr = Math.round(amountUsdt * rateInr * 100) / 100;
   const now = Date.now();
   const txidKey = encodeTxidKey(normalizedTxid);
+  const orderId = generateId('USDT');
 
-  const db = getRealtimeDb();
-  if (!db) {
+  const body: Omit<UsdtOrder, 'id'> = {
+    userId: input.user.uid,
+    userName: input.user.name,
+    userMobile: input.user.mobile,
+    network: input.network,
+    amountUsdt,
+    rateInr,
+    calculatedInr,
+    txid: rawTxid,
+    normalizedTxid,
+    screenshotUrl,
+    status: 'pending',
+    createdAt: now,
+  };
+
+  try {
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const usedTxidRef = doc(firestoreDb, 'usedTxids', txidKey);
+      const usedSnap = await tx.get(usedTxidRef);
+      if (usedSnap.exists()) {
+        throw new Error('This TXID has already been submitted.');
+      }
+
+      tx.set(usedTxidRef, {
+        txid: rawTxid,
+        normalizedTxid,
+        orderId,
+        userId: input.user.uid,
+        createdAt: now,
+      });
+
+      tx.set(doc(firestoreDb, 'usdtOrders', orderId), {
+        id: orderId,
+        ...body,
+      });
+    });
+
     const store = readLocalStore();
-    const existsInIndex = Boolean(store.usedTxids[txidKey]);
-    const existsInOrders = Object.values(store.usdtOrders).some(
-      (ord) => ord && (ord.normalizedTxid || (ord.txid || '').trim().toLowerCase()) === normalizedTxid
-    );
-    if (existsInIndex || existsInOrders) {
-      throw new Error('This TXID has already been submitted.');
-    }
-
-    const id = generateId('USDT');
-    const body: Omit<UsdtOrder, 'id'> = {
-      userId: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      network: input.network,
-      amountUsdt,
-      rateInr,
-      calculatedInr,
-      txid: rawTxid,
-      normalizedTxid,
-      screenshotUrl,
-      status: 'pending',
-      createdAt: now,
-    };
-
-    store.usdtOrders[id] = body;
+    store.usdtOrders[orderId] = body;
     store.usedTxids[txidKey] = {
       txid: rawTxid,
       normalizedTxid,
-      orderId: id,
+      orderId,
       userId: input.user.uid,
       createdAt: now,
     };
     writeLocalStore(store);
-    return { id, ...body };
-  }
-
-  try {
-    // Check existing usdtOrders and usedTxids before reserving atomic lock
-    const [usedSnap, ordersSnap] = await withRtdbTimeout(
-      Promise.all([get(ref(db, `usedTxids/${txidKey}`)), get(ref(db, 'usdtOrders'))])
-    );
-
-    if (usedSnap.exists()) {
-      throw new Error('This TXID has already been submitted.');
-    }
-    if (ordersSnap.exists()) {
-      const allUsdtOrders = ordersSnap.val() as Record<string, Omit<UsdtOrder, 'id'>>;
-      const duplicate = Object.values(allUsdtOrders || {}).some(
-        (ord) => ord && (ord.normalizedTxid || (ord.txid || '').trim().toLowerCase()) === normalizedTxid
-      );
-      if (duplicate) {
-        throw new Error('This TXID has already been submitted.');
-      }
-    }
-
-    const newOrderRef = push(ref(db, 'usdtOrders'));
-    const orderId = newOrderRef.key;
-    if (!orderId) throw new Error('Could not allocate USDT order ID.');
-
-    const usedTxidRef = ref(db, `usedTxids/${txidKey}`);
-    const lockTx = await withRtdbTimeout(
-      runTransaction(usedTxidRef, (current) => {
-        if (current !== null) {
-          return;
-        }
-        return {
-          txid: rawTxid,
-          normalizedTxid,
-          orderId,
-          userId: input.user.uid,
-          createdAt: now,
-        };
-      })
-    );
-
-    if (!lockTx.committed) {
-      throw new Error('This TXID has already been submitted.');
-    }
-
-    const body: Omit<UsdtOrder, 'id'> = {
-      userId: input.user.uid,
-      userName: input.user.name,
-      userMobile: input.user.mobile,
-      network: input.network,
-      amountUsdt,
-      rateInr,
-      calculatedInr,
-      txid: rawTxid,
-      normalizedTxid,
-      screenshotUrl,
-      status: 'pending',
-      createdAt: now,
-    };
-
-    try {
-      await withRtdbTimeout(set(newOrderRef, body));
-    } catch (err) {
-      await set(usedTxidRef, null).catch(() => {});
-      throw err;
-    }
 
     return { id: orderId, ...body };
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return submitUsdtOrder(input);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.CREATE, `usdtOrders/${orderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to submit USDT order.'));
   }
 }
 
 export async function getUserUsdtOrders(uid: string): Promise<UsdtOrder[]> {
   if (!uid) return [];
-  const db = getRealtimeDb();
-  if (!db) {
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
+        return {
+          ...data,
+          id: docSnap.id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as UsdtOrder;
+      })
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, 'usdtOrders');
+    }
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
       .filter(([, o]) => o && o.userId === uid)
       .map(([id, o]) => ({ id, ...o }))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   }
-
-  try {
-    try {
-      const q = query(ref(db, 'usdtOrders'), orderByChild('userId'), equalTo(uid));
-      const snap = await withRtdbTimeout(get(q));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<UsdtOrder, 'id'>>;
-      return Object.entries(val || {})
-        .filter(([, o]) => Boolean(o))
-        .map(([id, o]) => ({ id, ...o }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    } catch (queryErr) {
-      if (shouldFallbackToLocalStore(queryErr)) throw queryErr;
-      const snap = await withRtdbTimeout(get(ref(db, 'usdtOrders')));
-      if (!snap.exists()) return [];
-      const val = snap.val() as Record<string, Omit<UsdtOrder, 'id'>>;
-      return Object.entries(val || {})
-        .filter(([, o]) => o && o.userId === uid)
-        .map(([id, o]) => ({ id, ...o }))
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    }
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getUserUsdtOrders(uid);
-    }
-    throw err;
-  }
 }
 
 export async function getAllUsdtOrders(): Promise<UsdtOrder[]> {
-  const db = getRealtimeDb();
-  if (!db) {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  try {
+    const snap = await getDocs(fsQuery(collection(firestoreDb, 'usdtOrders'), limit(250)));
+    return snap.docs
+      .map((docSnap) => {
+        const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
+        return {
+          ...data,
+          id: docSnap.id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as UsdtOrder;
+      })
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.LIST, 'usdtOrders');
+    }
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
       .filter(([, o]) => Boolean(o))
       .map(([id, o]) => ({ id, ...o }))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-  }
-
-  try {
-    const snap = await withRtdbTimeout(get(ref(db, 'usdtOrders')));
-    if (!snap.exists()) return [];
-    const val = snap.val() as Record<string, Omit<UsdtOrder, 'id'>>;
-    return Object.entries(val || {})
-      .filter(([, o]) => Boolean(o))
-      .map(([id, o]) => ({ id, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-  } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return getAllUsdtOrders();
-    }
-    throw err;
   }
 }
 
@@ -5137,84 +5413,85 @@ export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): P
     throw new Error('Access denied: only administrators can approve USDT orders.');
   }
 
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
   const now = Date.now();
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const order = store.usdtOrders[orderId];
-    if (!order) throw new Error('USDT order not found.');
-    if (order.status !== 'pending') {
-      throw new Error('This USDT order has already been processed.');
-    }
-
-    const user = store.users[order.userId];
-    if (!user) throw new Error('Associated user account not found.');
-
-    const creditInr = Number(order.calculatedInr || 0);
-    const updatedBalance = Math.round((Number(user.walletBalance || 0) + creditInr) * 100) / 100;
-    user.walletBalance = updatedBalance;
-    order.status = 'approved';
-    order.processedAt = now;
-
-    appendTransactionLocal(store, {
-      uid: order.userId,
-      type: 'usdt_credit',
-      title: `USDT Deposit Approved (${order.amountUsdt} USDT · ${order.network})`,
-      amount: creditInr,
-      balanceAfter: updatedBalance,
-      orderId,
-      createdAt: now,
-      tokenKind: 'usdt_credit',
-    });
-
-    writeLocalStore(store);
-    return;
-  }
 
   try {
-    const orderRef = ref(db, `usdtOrders/${orderId}`);
-    const tx = await withRtdbTimeout(
-      runTransaction(orderRef, (current) => {
-        if (!current || current.status !== 'pending') return;
-        return {
-          ...current,
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'usdtOrders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) throw new Error('USDT order not found.');
+
+      const order = orderSnap.data() as Omit<UsdtOrder, 'id'>;
+      if (order.status !== 'pending') {
+        throw new Error('This USDT order has already been processed.');
+      }
+
+      const userRef = doc(firestoreDb, 'users', order.userId);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) throw new Error('Associated user account not found.');
+
+      const userData = normalizeUserRecord(
+        order.userId,
+        userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+
+      const creditInr = Math.round(Number(order.calculatedInr || 0) * 100) / 100;
+      const creditUsdt = Math.round(Number(order.amountUsdt || 0) * 10000) / 10000;
+      const updatedBalance = Math.round((Number(userData.walletBalance || 0) + creditInr) * 100) / 100;
+
+      tx.update(orderRef, {
+        status: 'approved',
+        processedAt: now,
+        approvedAt: now,
+      });
+
+      tx.update(userRef, {
+        balance: increment(creditInr),
+        walletBalance: increment(creditInr),
+        usdtBalance: increment(creditUsdt),
+      });
+
+      const txId = generateId('TXN');
+      const notifId = generateId('NTF');
+      const activityMessage = `USDT Deposit (${order.amountUsdt} USDT · ${order.network}) Approved! ₹${creditInr.toLocaleString('en-IN')} added to your wallet.`;
+
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: order.userId,
+          type: 'usdt_credit',
+          title: `USDT Deposit Approved (${order.amountUsdt} USDT · ${order.network})`,
+          message: activityMessage,
           status: 'approved',
-          processedAt: now,
-        };
-      })
-    );
+          amount: creditInr,
+          balanceAfter: updatedBalance,
+          orderId,
+          createdAt: now,
+        })
+      );
 
-    if (!tx.committed || !tx.snapshot.exists()) {
-      throw new Error('USDT order not found or has already been processed.');
-    }
-
-    const order = tx.snapshot.val() as Omit<UsdtOrder, 'id'>;
-    const userRef = ref(db, `users/${order.userId}`);
-    const userSnap = await withRtdbTimeout(get(userRef));
-    if (!userSnap.exists()) throw new Error('Associated user account not found.');
-    const userData = userSnap.val() as Omit<UserRecord, 'uid'>;
-
-    const creditInr = Number(order.calculatedInr || 0);
-    const updatedBalance =
-      Math.round((Number(userData.walletBalance || 0) + creditInr) * 100) / 100;
-    await withRtdbTimeout(update(userRef, { walletBalance: updatedBalance }));
-
-    await appendTransactionRtdb(db, {
-      uid: order.userId,
-      type: 'usdt_credit',
-      title: `USDT Deposit Approved (${order.amountUsdt} USDT · ${order.network})`,
-      amount: creditInr,
-      balanceAfter: updatedBalance,
-      orderId,
-      createdAt: now,
-      tokenKind: 'usdt_credit',
+      tx.set(
+        doc(firestoreDb, 'notifications', notifId),
+        buildFirestoreNotificationPayload(notifId, {
+          uid: order.userId,
+          orderId,
+          orderKind: 'usdt',
+          status: 'approved',
+          title: 'USDT Deposit Approved',
+          message: activityMessage,
+          amount: creditInr,
+          read: false,
+          createdAt: now,
+        })
+      );
     });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return approveUsdtOrder(orderId, actorRole);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `usdtOrders/${orderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to approve USDT order.'));
   }
 }
 
@@ -5227,47 +5504,85 @@ export async function rejectUsdtOrder(
     throw new Error('Access denied: only administrators can reject USDT orders.');
   }
 
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
   const now = Date.now();
-  const cleanReason = (rejectionReason || '').trim() || 'TXID or deposit proof could not be verified.';
-  const db = getRealtimeDb();
-
-  if (!db) {
-    const store = readLocalStore();
-    const order = store.usdtOrders[orderId];
-    if (!order) throw new Error('USDT order not found.');
-    if (order.status !== 'pending') {
-      throw new Error('This USDT order has already been processed.');
-    }
-    order.status = 'rejected';
-    order.rejectionReason = cleanReason;
-    order.processedAt = now;
-    writeLocalStore(store);
-    return;
-  }
-
-  try {
-    const orderRef = ref(db, `usdtOrders/${orderId}`);
-    const tx = await withRtdbTimeout(
-      runTransaction(orderRef, (current) => {
-        if (!current || current.status !== 'pending') return;
-        return {
-          ...current,
-          status: 'rejected',
-          rejectionReason: cleanReason,
-          processedAt: now,
-        };
-      })
+  const cleanReason =
+    ((rejectionReason || '').trim() || 'TXID or deposit proof could not be verified.').slice(
+      0,
+      280
     );
 
-    if (!tx.committed) {
-      throw new Error('USDT order not found or has already been processed.');
-    }
+  try {
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'usdtOrders', orderId);
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) throw new Error('USDT order not found.');
+
+      const order = orderSnap.data() as Omit<UsdtOrder, 'id'>;
+      if (order.status !== 'pending') {
+        throw new Error('This USDT order has already been processed.');
+      }
+
+      const userRef = doc(firestoreDb, 'users', order.userId);
+      const userSnap = await tx.get(userRef);
+      const userData = userSnap.exists()
+        ? normalizeUserRecord(
+            order.userId,
+            userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+              phone?: unknown;
+              balance?: unknown;
+            }
+          )
+        : null;
+
+      tx.update(orderRef, {
+        status: 'rejected',
+        rejectionReason: cleanReason,
+        processedAt: now,
+        rejectedAt: now,
+      });
+
+      const txId = generateId('TXN');
+      const notifId = generateId('NTF');
+      const rejectMessage = `USDT Order (${order.amountUsdt} USDT) Rejected. Reason: ${cleanReason}`;
+
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: order.userId,
+          type: 'order_rejected',
+          title: `USDT Order Rejected (${order.amountUsdt} USDT)`,
+          message: rejectMessage,
+          status: 'rejected',
+          amount: 0,
+          balanceAfter: Number(userData?.walletBalance || 0),
+          orderId,
+          note: cleanReason,
+          createdAt: now,
+        })
+      );
+
+      tx.set(
+        doc(firestoreDb, 'notifications', notifId),
+        buildFirestoreNotificationPayload(notifId, {
+          uid: order.userId,
+          orderId,
+          orderKind: 'usdt',
+          status: 'rejected',
+          title: 'USDT Order Rejected',
+          message: rejectMessage,
+          amount: Number(order.calculatedInr || 0),
+          read: false,
+          createdAt: now,
+        })
+      );
+    });
   } catch (err) {
-    if (shouldFallbackToLocalStore(err)) {
-      markRealtimeDbOfflineFallback();
-      return rejectUsdtOrder(orderId, rejectionReason, actorRole);
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `usdtOrders/${orderId}`);
     }
-    throw err;
+    throw new Error(getReadableFirebaseError(err, 'Unable to reject USDT order.'));
   }
 }
 

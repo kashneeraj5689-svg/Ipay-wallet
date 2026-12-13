@@ -39,6 +39,7 @@ export interface UserRecord {
   sellingEnabled?: boolean;
   balance?: number;
   walletBalance: number;
+  usdtBalance?: number;
   bonusReceived?: number;
   frozenBalance?: number;
   appealHoldBalance?: number;
@@ -125,6 +126,9 @@ export interface OrderRecord {
   status: OrderStatus;
   createdAt: number;
   paymentSubmittedAt?: number;
+  approvedAt?: number;
+  rejectedAt?: number;
+  rejectionReason?: string;
   marketOrderId?: string;
   marketClaimedAt?: number;
   isLateSubmission?: boolean;
@@ -256,6 +260,8 @@ export interface UsdtOrder {
   rejectionReason?: string;
   createdAt: number;
   processedAt?: number;
+  approvedAt?: number;
+  rejectedAt?: number;
 }
 
 export type TransactionType =
@@ -268,17 +274,34 @@ export type TransactionType =
   | 'referral_commission'
   | 'admin_credit'
   | 'admin_debit'
-  | 'admin_set';
+  | 'admin_set'
+  | 'order_approved'
+  | 'order_rejected';
 
 export interface TransactionRecord {
   id: string;
   uid: string;
   type: TransactionType;
   title: string;
+  message?: string;
+  status?: 'approved' | 'rejected' | 'info';
   amount: number;
   balanceAfter: number;
   orderId?: string;
   note?: string;
+  createdAt: number;
+}
+
+export interface AppNotification {
+  id: string;
+  uid: string;
+  orderId: string;
+  orderKind: 'order' | 'usdt';
+  status: 'approved' | 'rejected' | 'info';
+  title: string;
+  message: string;
+  amount: number;
+  read: boolean;
   createdAt: number;
 }
 
@@ -310,7 +333,7 @@ export interface TokenHistoryEntry {
   title: string;
   amount: number;
   createdAt: number;
-  kind: 'bonus' | 'usdt_credit' | 'referral_commission' | 'admin_credit';
+  kind: 'bonus' | 'usdt_credit' | 'referral_commission' | 'admin_credit' | 'buy_credit';
 }
 
 export type MobileTab = 'home' | 'deposit' | 'upi' | 'team' | 'me';
