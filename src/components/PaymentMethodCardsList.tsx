@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  Eye,
+  EyeOff,
   FileText,
   Landmark,
   Loader2,
@@ -48,6 +50,7 @@ export function PaymentMethodCardsList({
   const { showToast } = useToast();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [revealedBankIds, setRevealedBankIds] = useState<Record<string, boolean>>({});
   const upiList = Array.isArray(paymentMethods?.upi) ? paymentMethods.upi : [];
   const bankList = Array.isArray(paymentMethods?.bank) ? paymentMethods.bank : [];
 
@@ -340,10 +343,35 @@ export function PaymentMethodCardsList({
                             {item.isAvailable ? 'Available' : 'Unavailable'}
                           </span>
                         </div>
-                        <p className="text-xs font-mono text-white mt-1 tabular-nums">
-                          {maskAccountNumber(item.accountNumber)} ·{' '}
-                          <span className="text-[#F3E5AB]">{item.ifsc}</span>
-                        </p>
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <p className="text-xs font-mono text-white tabular-nums">
+                            {revealedBankIds[item.id]
+                              ? item.accountNumber
+                              : maskAccountNumber(item.accountNumber)}{' '}
+                            · <span className="text-[#F3E5AB]">{item.ifsc}</span>
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedBankIds((prev) => ({
+                                ...prev,
+                                [item.id]: !prev[item.id],
+                              }))
+                            }
+                            aria-label={
+                              revealedBankIds[item.id]
+                                ? 'Hide account number'
+                                : 'Show account number'
+                            }
+                            className="p-0.5 rounded text-slate-400 hover:text-[#F3E5AB] transition-colors cursor-pointer"
+                          >
+                            {revealedBankIds[item.id] ? (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <Eye className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                         <p className="text-[11px] text-slate-400 truncate mt-0.5">
                           Holder: {item.accountHolder}
                         </p>

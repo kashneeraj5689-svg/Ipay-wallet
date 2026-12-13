@@ -20,7 +20,6 @@ import type {
   AppSettings,
   MarketOrder,
   OrderRecord,
-  UpiProviderId,
   UsdtDepositConfig,
   UsdtNetwork,
   UsdtOrder,
@@ -67,44 +66,6 @@ interface DepositTabProps {
   onViewPendingOrder?: (order: OrderRecord) => void;
   onOpenAppeal: (order: MarketOrder) => void;
   onUsdtOrderCreated: (created: UsdtOrder) => void;
-}
-
-const BUY_UPI_PLATFORMS: { id: UpiProviderId; label: string }[] = [
-  { id: 'mobikwik', label: 'MobiKwik' },
-  { id: 'fampay', label: 'FamPay' },
-  { id: 'supermoney', label: 'Super.money' },
-  { id: 'freecharge', label: 'Freecharge' },
-];
-
-const SELL_UPI_PLATFORMS: { id: UpiProviderId; label: string }[] = [
-  { id: 'phonepe', label: 'PhonePe' },
-  { id: 'paytm', label: 'Paytm' },
-  { id: 'supermoney', label: 'Super.money' },
-  { id: 'navi', label: 'Navi' },
-  { id: 'airtel', label: 'Airtel Pay' },
-];
-
-const BUY_UPI_SET = new Set<string>(BUY_UPI_PLATFORMS.map((p) => p.id));
-const SELL_UPI_SET = new Set<string>(SELL_UPI_PLATFORMS.map((p) => p.id));
-
-function resolveMarketOrderUpiApp(order: MarketOrder): UpiProviderId | null {
-  const rawApp = (order.upiApp || '').toLowerCase().trim();
-  if (rawApp) {
-    if (rawApp === 'airtelpay' || rawApp === 'airtel pay') return 'airtel';
-    if (rawApp === 'super.money') return 'supermoney';
-    return rawApp as UpiProviderId;
-  }
-
-  const upi = (order.upiId || '').toLowerCase();
-  if (upi.includes('@ikwik') || upi.includes('mobikwik')) return 'mobikwik';
-  if (upi.includes('@fam') || upi.includes('fampay')) return 'fampay';
-  if (upi.includes('@super') || upi.includes('supermoney')) return 'supermoney';
-  if (upi.includes('@freecharge')) return 'freecharge';
-  if (upi.includes('@pt') || upi.includes('@paytm')) return 'paytm';
-  if (upi.includes('@navi')) return 'navi';
-  if (upi.includes('@airtel')) return 'airtel';
-  if (upi.includes('@ybl') || upi.includes('@ibl') || upi.includes('@axl')) return 'phonepe';
-  return null;
 }
 
 const DAILY_MILESTONES = [
@@ -206,8 +167,6 @@ export function DepositTab({
   const [usdtFormError, setUsdtFormError] = useState('');
   const [copiedAddr, setCopiedAddr] = useState(false);
 
-  const [inrSubTab, setInrSubTab] = useState<'buy_upi' | 'sell_upi'>('buy_upi');
-  const [selectedUpiPlatform, setSelectedUpiPlatform] = useState<'all' | UpiProviderId>('all');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc' | 'default'>('asc');
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
@@ -342,14 +301,6 @@ export function DepositTab({
   const visibleMarketOrders = useMemo(() => {
     let list = marketOrders.filter((item) => !(item.sellerUid && item.sellerUid === user.uid));
 
-    const allowedSet = inrSubTab === 'buy_upi' ? BUY_UPI_SET : SELL_UPI_SET;
-    list = list.filter((item) => {
-      const appId = resolveMarketOrderUpiApp(item);
-      if (!appId || !allowedSet.has(appId)) return false;
-      if (selectedUpiPlatform !== 'all' && appId !== selectedUpiPlatform) return false;
-      return true;
-    });
-
     const minVal = minAmount.trim() !== '' ? Number(minAmount) : null;
     const maxVal = maxAmount.trim() !== '' ? Number(maxAmount) : null;
 
@@ -367,10 +318,7 @@ export function DepositTab({
       return [...list].sort((a, b) => Number(b.amount) - Number(a.amount));
     }
     return list;
-  }, [marketOrders, user.uid, inrSubTab, selectedUpiPlatform, minAmount, maxAmount, sortOrder]);
-
-  const activePlatformsForTab =
-    inrSubTab === 'buy_upi' ? BUY_UPI_PLATFORMS : SELL_UPI_PLATFORMS;
+  }, [marketOrders, user.uid, minAmount, maxAmount, sortOrder]);
 
   const activeClaimRemainingMs = activeClaim
     ? Math.max(0, Number(activeClaim.claimedAt || nowMs) + CLAIM_EXPIRY_MS - nowMs)
@@ -963,78 +911,6 @@ export function DepositTab({
             </div>
           </section>
 
-          {/* Header Filter Tabs: Buy UPI & Sell UPI */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInrSubTab('buy_upi');
-                    setSelectedUpiPlatform('all');
-                  }}
-                  className={`min-h-[36px] px-4 rounded-full text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
-                    inrSubTab === 'buy_upi'
-                      ? 'gold-pill-active'
-                      : 'glass-card text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Buy UPI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInrSubTab('sell_upi');
-                    setSelectedUpiPlatform('all');
-                  }}
-                  className={`min-h-[36px] px-4 rounded-full text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap ${
-                    inrSubTab === 'sell_upi'
-                      ? 'gold-pill-active'
-                      : 'glass-card text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Sell UPI
-                </button>
-              </div>
-
-              <span className="text-[11px] text-slate-400 tabular-nums">
-                {visibleMarketOrders.length} active
-              </span>
-            </div>
-
-            {/* Exact UPI Platform Filter Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setSelectedUpiPlatform('all')}
-                className={`min-h-[30px] px-3 rounded-full text-[11px] font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                  selectedUpiPlatform === 'all'
-                    ? 'bg-[#D4AF37]/20 border border-[#D4AF37]/70 text-[#F3E5AB]'
-                    : 'glass-inset text-slate-400 hover:text-white'
-                }`}
-              >
-                All
-              </button>
-              {activePlatformsForTab.map((platform) => {
-                const selected = selectedUpiPlatform === platform.id;
-                return (
-                  <button
-                    key={platform.id}
-                    type="button"
-                    onClick={() => setSelectedUpiPlatform(platform.id)}
-                    className={`min-h-[30px] px-3 rounded-full text-[11px] font-bold transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                      selected
-                        ? 'bg-[#D4AF37]/20 border border-[#D4AF37]/70 text-[#F3E5AB]'
-                        : 'glass-inset text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {platform.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
           {/* Filter Bar */}
           <div className="flex items-center gap-2">
             <select
@@ -1091,12 +967,7 @@ export function DepositTab({
               </div>
               <p className="text-sm font-bold text-white">No active INR orders right now</p>
               <p className="text-xs text-slate-400 mt-1 max-w-[260px] mx-auto">
-                {selectedUpiPlatform === 'all'
-                  ? `Active ${inrSubTab === 'buy_upi' ? 'Buy UPI' : 'Sell UPI'} orders appear here immediately.`
-                  : `No active orders for ${
-                      activePlatformsForTab.find((p) => p.id === selectedUpiPlatform)?.label ||
-                      'this UPI app'
-                    } right now.`}
+                Active INR orders appear here immediately.
               </p>
               <button
                 type="button"
@@ -1110,7 +981,7 @@ export function DepositTab({
             <MarketOrderQueue
               orders={visibleMarketOrders}
               currentUserUid={user.uid}
-              sortFilterKey={`${inrSubTab}:${selectedUpiPlatform}:${sortOrder}:${minAmount}:${maxAmount}`}
+              sortFilterKey={`${sortOrder}:${minAmount}:${maxAmount}`}
               claimingId={claimingId}
               cancellingId={cancellingOrderId}
               isModalOpen={isClaimFlowActive}
