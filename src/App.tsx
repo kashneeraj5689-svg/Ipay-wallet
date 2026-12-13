@@ -7,9 +7,34 @@ import { useEffect, useState } from 'react';
 import { ToastProvider, useToast } from './components/Toast';
 import { MobileApp } from './components/MobileApp';
 import { AdminPanel } from './components/admin/AdminPanel';
+import { ApkDownloadGate } from './components/ApkDownloadGate';
 import { ADMIN_UID, saveCachedSessionUser } from './lib/database';
 
 const SESSION_UID_KEY = 'ipay_user_uid_v1';
+const APP_FLAG_KEY = 'is_ipay_app';
+
+function resolveIsIpayApp(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('app') === 'true') {
+      localStorage.setItem(APP_FLAG_KEY, 'true');
+      return true;
+    }
+    return localStorage.getItem(APP_FLAG_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readReferralCodeFromUrl(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('ref') || params.get('code') || '';
+    return code.trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
 
 function readInitialAdminSession(): boolean {
   try {
@@ -21,17 +46,24 @@ function readInitialAdminSession(): boolean {
 
 function AppContent() {
   const { showToast } = useToast();
+  const [isIpayApp] = useState<boolean>(resolveIsIpayApp);
+  const [urlReferralCode] = useState<string>(readReferralCodeFromUrl);
   const [isAdminSession, setIsAdminSession] = useState<boolean>(readInitialAdminSession);
 
   useEffect(() => {
     try {
       if (window.location.pathname !== '/') {
-        window.history.replaceState({}, '', '/');
+        const search = window.location.search || '';
+        window.history.replaceState({}, '', `/${search}`);
       }
     } catch {
       // ignore history errors
     }
   }, []);
+
+  if (!isIpayApp) {
+    return <ApkDownloadGate referralCode={urlReferralCode} />;
+  }
 
   const handleAdminAuthenticated = () => {
     setIsAdminSession(true);
