@@ -45,7 +45,13 @@ import {
   subscribeUsdtDepositConfig,
   subscribeUserRealtimeData,
 } from '../lib/database';
-import { markRealtimeDbOfflineFallback, RTDB_TIMEOUT_MS, withRtdbTimeout } from '../lib/firebase';
+import { signOut } from 'firebase/auth';
+import {
+  getFirebaseAuth,
+  markRealtimeDbOfflineFallback,
+  RTDB_TIMEOUT_MS,
+  withRtdbTimeout,
+} from '../lib/firebase';
 import { isValidSafeImageUrl } from '../lib/utils';
 import { AuthScreen } from './AuthScreen';
 import { HomeTab } from './HomeTab';
@@ -328,6 +334,8 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       return;
     }
     notifiedPaymentIdsRef.current.clear();
+    setActiveTab('home');
+    setMeSubViewRequest(null);
     setUser(loggedUser);
     await loadUserContext(loggedUser.uid, true);
   };
@@ -335,6 +343,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   const handleLogout = () => {
     localStorage.removeItem(SESSION_UID_KEY);
     saveCachedSessionUser(null);
+    signOut(getFirebaseAuth()).catch(() => {});
     notifiedPaymentIdsRef.current.clear();
     setUser(null);
     setBankAccount(null);

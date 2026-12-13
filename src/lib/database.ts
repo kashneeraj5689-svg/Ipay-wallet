@@ -12,6 +12,12 @@ import {
   type Database,
 } from 'firebase/database';
 import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  getFirebaseAuth,
   getRealtimeDb,
   markRealtimeDbOfflineFallback,
   markRealtimeDbPermissionDenied,
@@ -1062,13 +1068,51 @@ export async function updateSettings(next: AppSettings): Promise<AppSettings> {
   }
 }
 
+function withAuthTimeout<T>(promise: Promise<T>, ms = 5000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error('FIREBASE_AUTH_TIMEOUT'));
+    }, ms);
+    promise.then(
+      (res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function saveUserToLocalStore(
+  uid: string,
+  newUserBody: Omit<UserRecord, 'uid'>,
+  now: number
+): UserRecord {
+  const store = readLocalStore();
+  store.users[uid] = newUserBody;
+  appendTransactionLocal(store, {
+    uid,
+    type: 'welcome_bonus',
+    title: NEW_USER_BONUS_TITLE,
+    amount: NEW_USER_BONUS_INR,
+    balanceAfter: NEW_USER_BONUS_INR,
+    createdAt: now,
+    tokenKind: 'bonus',
+  });
+  syncReferralOnRegisterLocal(store, uid, newUserBody);
+  writeLocalStore(store);
+  return { uid, ...newUserBody };
+}
+
 export async function registerUser(input: {
   name: string;
   mobile: string;
   email?: string;
   password: string;
   referredBy?: string;
-  mobileVerified?: boolean;
 }): Promise<UserRecord> {
   const name = input.name.trim();
   const mobile = input.mobile.replace(/\D/g, '');
@@ -1077,9 +1121,6 @@ export async function registerUser(input: {
 
   if (mobile === ADMIN_MOBILE) {
     throw new Error('This mobile number is reserved');
-  }
-  if (!input.mobileVerified) {
-    throw new Error('Please verify your 10-digit mobile number with the 6-digit OTP first.');
   }
   if (name.length < 2) throw new Error('Please enter your full name.');
   if (!/^[6-9]\d{9}$/.test(mobile)) {
@@ -1092,6 +1133,71 @@ export async function registerUser(input: {
     throw new Error('Password must be at least 6 characters long.');
   }
 
+  const db = getRealtimeDb();
+  let rtdbAllUsers: Record<string, Omit<UserRecord, 'uid'>> | null = null;
+
+  // Check duplicate mobile/email in database before creating Firebase Auth account
+  if (!db) {
+    const store = readLocalStore();
+    const existing = Object.values(store.users).find(
+      (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
+    );
+    if (existing) {
+      throw new Error('An account with this mobile number or email already exists.');
+    }
+  } else {
+    try {
+      const usersSnap = await withRtdbTimeout(get(ref(db, 'users')));
+      rtdbAllUsers = usersSnap.exists()
+        ? (usersSnap.val() as Record<string, Omit<UserRecord, 'uid'>>)
+        : {};
+      const duplicate = Object.values(rtdbAllUsers).find(
+        (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
+      );
+      if (duplicate) {
+        throw new Error('An account with this mobile number or email already exists.');
+      }
+    } catch (err) {
+      if (shouldFallbackToLocalStore(err)) {
+        markRealtimeDbOfflineFallback();
+        const store = readLocalStore();
+        const existing = Object.values(store.users).find(
+          (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
+        );
+        if (existing) {
+          throw new Error('An account with this mobile number or email already exists.');
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  // Create Firebase Email/Password Auth user directly (fallback to mobile@ipay.com when email omitted)
+  const authEmail = email || `${mobile}@ipay.com`;
+  let firebaseUid: string | null = null;
+  try {
+    const auth = getFirebaseAuth();
+    const cred = await withAuthTimeout(
+      createUserWithEmailAndPassword(auth, authEmail, input.password),
+      5000
+    );
+    firebaseUid = cred.user.uid;
+    await updateProfile(cred.user, { displayName: name }).catch(() => {});
+  } catch (err) {
+    const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+    if (code.includes('email-already-in-use')) {
+      throw new Error('An account with this mobile number or email already exists.');
+    }
+    if (code.includes('invalid-email')) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (code.includes('weak-password')) {
+      throw new Error('Password must be at least 6 characters long.');
+    }
+    // Gracefully continue if Email/Password provider is not enabled yet or blocked in preview
+  }
+
   const now = Date.now();
   const hashedPassword = await hashPassword(input.password);
   const referralCode = generateReferralCode(name);
@@ -1100,7 +1206,6 @@ export async function registerUser(input: {
     mobile,
     email,
     password: hashedPassword,
-    mobileVerified: true,
     role: 'user',
     sellingEnabled: true,
     walletBalance: NEW_USER_BONUS_INR,
@@ -1114,49 +1219,23 @@ export async function registerUser(input: {
     createdAt: now,
   };
 
-  const db = getRealtimeDb();
-  if (!db) {
-    const store = readLocalStore();
-    const existing = Object.values(store.users).find(
-      (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
-    );
-    if (existing) {
-      throw new Error('An account with this mobile number already exists.');
-    }
-    const uid = generateId('U');
-    store.users[uid] = newUserBody;
-    appendTransactionLocal(store, {
-      uid,
-      type: 'welcome_bonus',
-      title: NEW_USER_BONUS_TITLE,
-      amount: NEW_USER_BONUS_INR,
-      balanceAfter: NEW_USER_BONUS_INR,
-      createdAt: now,
-      tokenKind: 'bonus',
-    });
-    syncReferralOnRegisterLocal(store, uid, newUserBody);
-    writeLocalStore(store);
-    return { uid, ...newUserBody };
+  const activeDb = getRealtimeDb();
+  if (!activeDb) {
+    const uid = firebaseUid || generateId('U');
+    return saveUserToLocalStore(uid, newUserBody, now);
   }
 
   try {
-    const usersSnap = await withRtdbTimeout(get(ref(db, 'users')));
-    const allUsers = usersSnap.exists()
-      ? (usersSnap.val() as Record<string, Omit<UserRecord, 'uid'>>)
-      : {};
-    const duplicate = Object.values(allUsers).find(
-      (u) => u && (u.mobile === mobile || (email && (u.email || '').toLowerCase() === email))
-    );
-    if (duplicate) {
-      throw new Error('An account with this mobile number already exists.');
+    let uid = firebaseUid;
+    if (!uid) {
+      const newUserRef = push(ref(activeDb, 'users'));
+      uid = newUserRef.key;
     }
-
-    const newUserRef = push(ref(db, 'users'));
-    const uid = newUserRef.key;
     if (!uid) throw new Error('Could not generate user ID.');
-    await withRtdbTimeout(set(newUserRef, newUserBody));
 
-    await appendTransactionRtdb(db, {
+    await withRtdbTimeout(set(ref(activeDb, `users/${uid}`), newUserBody));
+
+    await appendTransactionRtdb(activeDb, {
       uid,
       type: 'welcome_bonus',
       title: NEW_USER_BONUS_TITLE,
@@ -1166,13 +1245,14 @@ export async function registerUser(input: {
       tokenKind: 'bonus',
     });
 
-    await syncReferralOnRegisterRtdb(db, uid, newUserBody, allUsers);
+    await syncReferralOnRegisterRtdb(activeDb, uid, newUserBody, rtdbAllUsers || {});
 
     return { uid, ...newUserBody };
   } catch (err) {
     if (shouldFallbackToLocalStore(err)) {
       markRealtimeDbOfflineFallback();
-      return registerUser(input);
+      const uid = firebaseUid || generateId('U');
+      return saveUserToLocalStore(uid, newUserBody, now);
     }
     throw err;
   }
@@ -1238,6 +1318,16 @@ export async function loginUser(mobileInput: string, password: string): Promise<
 
   if (matchedUser.status === 'blocked') {
     throw new Error('Your account has been blocked by the administrator.');
+  }
+
+  const authEmail = (matchedUser.email || '').trim().toLowerCase() || `${cleanMobile}@ipay.com`;
+  try {
+    await withAuthTimeout(
+      signInWithEmailAndPassword(getFirebaseAuth(), authEmail, password),
+      3000
+    );
+  } catch {
+    // Keep database login smooth if Auth provider is disabled or password predates Firebase Auth
   }
 
   return normalizeUserRecord(matchedUid, matchedUser);
