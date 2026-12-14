@@ -499,9 +499,9 @@ export function MeTab({
   }
 
   if (subView === 'support') {
-    const handleCopySupportEmail = async () => {
-      const ok = await copyText('support@ipay.exchange');
-      if (ok) showToast('Support email copied to clipboard', 'success');
+    const handleCopyTelegram = async () => {
+      const ok = await copyText('@ipay_official_support');
+      if (ok) showToast('Telegram handle @ipay_official_support copied!', 'success');
     };
 
     return (
@@ -518,24 +518,30 @@ export function MeTab({
         <div className="glass-card-strong rounded-2xl p-5 space-y-2">
           <div className="flex items-center gap-2 text-[#F3E5AB] text-xs font-bold">
             <Headphones className="w-4 h-4" />
-            <span>24/7 Support</span>
+            <span>24/7 Official Support</span>
           </div>
-          <h2 className="text-lg font-extrabold text-white">Contact Us &amp; Transfer Support</h2>
+          <h2 className="text-lg font-extrabold text-white">Contact Official Telegram Support</h2>
           <p className="text-xs text-slate-300 leading-relaxed">
-            Disputed funds stay securely protected while our team verifies your UTR proof and screen
-            recording video.
+            Our official 24/7 support team is available on Telegram to assist with UTR verification, deposits, withdrawals, and account help.
           </p>
         </div>
 
-        <div className="glass-card rounded-2xl p-4 space-y-3">
+        <div className="glass-card rounded-2xl p-4 space-y-4">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#D4AF37]/15">
             <div>
-              <p className="text-xs font-bold text-white">Transfer Support Desk</p>
-              <p className="text-xs font-mono text-[#F3E5AB] mt-0.5">support@ipay.exchange</p>
+              <p className="text-xs font-bold text-white">Official Telegram Support Desk</p>
+              <a
+                href="https://t.me/ipay_official_support"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-mono font-bold text-[#F3E5AB] hover:underline mt-0.5 inline-block"
+              >
+                @ipay_official_support
+              </a>
             </div>
             <button
               type="button"
-              onClick={handleCopySupportEmail}
+              onClick={handleCopyTelegram}
               className="min-h-[36px] px-3 rounded-xl gold-btn text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
@@ -543,17 +549,27 @@ export function MeTab({
             </button>
           </div>
 
-          <div className="space-y-2 text-xs text-slate-300 leading-relaxed">
-            <p className="font-bold text-white">Dispute Checklist:</p>
-            <p>1. Keep your 12-digit UTR / Reference Number ready.</p>
-            <p>2. Attach your payment screenshot plus a short bank statement screen recording.</p>
-            <p>3. Open any order under My Orders to tap &quot;Raise Dispute&quot;.</p>
+          <a
+            href="https://t.me/ipay_official_support"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full min-h-[46px] rounded-xl gold-btn text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-[#D4AF37]/20"
+          >
+            <Headphones className="w-4 h-4 text-[#14120E]" />
+            Open Telegram Support Chat
+          </a>
+
+          <div className="space-y-2 text-xs text-slate-300 leading-relaxed pt-2 border-t border-[#D4AF37]/15">
+            <p className="font-bold text-white">Support Checklist:</p>
+            <p>1. Keep your 12-digit UTR or Order ID ready.</p>
+            <p>2. Have your payment proof or statement recording prepared.</p>
+            <p>3. Message our official handle @ipay_official_support for instant assistance.</p>
           </div>
 
           <button
             type="button"
             onClick={() => setSubView('orders')}
-            className="w-full min-h-[44px] rounded-full gold-btn text-xs font-extrabold cursor-pointer"
+            className="w-full min-h-[40px] rounded-xl glass-inset hover:border-[#D4AF37]/40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             Go to My Orders
           </button>

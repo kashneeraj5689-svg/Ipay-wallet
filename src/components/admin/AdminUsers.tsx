@@ -7,10 +7,17 @@ import {
   QrCode,
   X,
   Wallet,
+  Copy,
+  Info,
+  User,
+  Phone,
+  Mail,
+  Calendar,
+  Shield,
 } from 'lucide-react';
 import type { BankAccount, UserRecord } from '../../types/ipay';
 import { adminUpdateUserBalance, toggleUserStatus } from '../../lib/database';
-import { formatDateTime, formatINR } from '../../lib/utils';
+import { copyText, formatDateTime, formatINR } from '../../lib/utils';
 import { useToast } from '../Toast';
 
 interface AdminUsersProps {
@@ -34,6 +41,7 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
   const [balanceAmountStr, setBalanceAmountStr] = useState('');
   const [balanceReason, setBalanceReason] = useState('');
   const [updatingBalance, setUpdatingBalance] = useState(false);
+  const [detailsUser, setDetailsUser] = useState<UserRecord | null>(null);
 
   const q = search.trim().toLowerCase();
   const filtered = safeUsers.filter((u) => {
@@ -157,19 +165,26 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                   return (
                     <tr key={user.uid} className="hover:bg-slate-50/70">
                       <td className="py-3.5 px-4">
-                        <div className="flex items-center gap-1.5">
-                          <p className="font-bold text-[#0F172A]">{user.name}</p>
-                          {user.role === 'admin' && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
-                              Admin
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs font-mono text-slate-600">+91 {user.mobile}</p>
-                        {user.email && <p className="text-xs text-slate-500">{user.email}</p>}
-                        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                          Joined {formatDateTime(user.createdAt)}
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setDetailsUser(user)}
+                          className="text-left group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-[#0F172A] group-hover:text-[#1E40AF] transition-colors">{user.name}</p>
+                            {user.role === 'admin' && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
+                                Admin
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-mono text-slate-600">+91 {user.mobile}</p>
+                          {user.email && <p className="text-xs text-slate-500">{user.email}</p>}
+                          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums flex items-center gap-1">
+                            <span>Joined {formatDateTime(user.createdAt)}</span>
+                            <span className="text-[#1E40AF] font-semibold underline">· View Details</span>
+                          </p>
+                        </button>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <p className="font-mono text-xs font-semibold text-[#0F172A]">
@@ -432,6 +447,179 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Complete User Details Modal */}
+      {detailsUser && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0 bg-[#F8FAFC]">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">Complete User Details</h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5">UID: {detailsUser.uid}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailsUser(null)}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                aria-label="Close user details"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Profile Card */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-3">
+                <p className="font-bold text-[#0F172A] text-sm flex items-center gap-2">
+                  <User className="w-4 h-4 text-[#1E40AF]" />
+                  <span>{detailsUser.name}</span>
+                  {detailsUser.role === 'admin' && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
+                      Admin
+                    </span>
+                  )}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600">
+                  <div className="flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="font-mono font-semibold">+91 {detailsUser.mobile}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 truncate">
+                    <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="truncate">{detailsUser.email || 'No email provided'}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Joined: {formatDateTime(detailsUser.createdAt)}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Shield className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Status: <strong className={detailsUser.status === 'active' ? 'text-emerald-600' : 'text-red-600'}>{detailsUser.status}</strong></span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Referral & Network Info */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+                  <p className="font-semibold text-slate-500">Referral Code</p>
+                  <p className="font-mono font-bold text-[#0F172A] text-sm">{detailsUser.referralCode || '—'}</p>
+                </div>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+                  <p className="font-semibold text-slate-500">Referred By</p>
+                  <p className="font-mono font-bold text-[#0F172A] text-sm">{detailsUser.referredBy || 'Direct Signup'}</p>
+                </div>
+              </div>
+
+              {/* Financial Balances */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">Wallet &amp; Balances</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  <div>
+                    <p className="text-slate-500 text-[11px]">Wallet Balance</p>
+                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">{formatINR(detailsUser.walletBalance || 0)}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500 text-[11px]">USDT Balance</p>
+                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">{detailsUser.usdtBalance || 0} USDT</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500 text-[11px]">Total Commission</p>
+                    <p className="text-sm font-bold font-mono text-[#10B981] mt-0.5">{formatINR(detailsUser.totalCommission || 0)}</p>
+                  </div>
+                  {Number(detailsUser.frozenBalance || 0) > 0 && (
+                    <div>
+                      <p className="text-slate-500 text-[11px]">Reserved Escrow</p>
+                      <p className="text-sm font-bold font-mono text-amber-700 mt-0.5">{formatINR(detailsUser.frozenBalance || 0)}</p>
+                    </div>
+                  )}
+                  {Number(detailsUser.appealHoldBalance || 0) > 0 && (
+                    <div>
+                      <p className="text-slate-500 text-[11px]">Dispute Hold</p>
+                      <p className="text-sm font-bold font-mono text-rose-600 mt-0.5">{formatINR(detailsUser.appealHoldBalance || 0)}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Device & IP Tracking */}
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5 text-xs">
+                <p className="font-bold text-[#0F172A]">Device &amp; IP Tracking</p>
+                <p className="text-slate-600 font-mono">
+                  Last IP: <strong className="text-[#0F172A]">{detailsUser.lastIp || 'Not recorded'}</strong>
+                </p>
+                <p className="text-slate-500 text-[11px] truncate">
+                  User-Agent: {detailsUser.userAgent || 'Not recorded'}
+                </p>
+              </div>
+
+              {/* Saved Bank Account & UPI Details */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">Saved Bank Account &amp; UPI</p>
+                {safeBankAccounts[detailsUser.uid] ? (
+                  (() => {
+                    const b = safeBankAccounts[detailsUser.uid];
+                    return (
+                      <div className="space-y-2 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <p className="text-slate-700"><strong>Account Holder:</strong> {b.accountHolder}</p>
+                          <p className="text-slate-700"><strong>Bank Name:</strong> {b.bankName}</p>
+                          <p className="text-slate-700 font-mono"><strong>Account Number:</strong> {b.accountNumber}</p>
+                          <p className="text-slate-700 font-mono"><strong>IFSC Code:</strong> {b.ifsc}</p>
+                        </div>
+                        {b.upiId && (
+                          <p className="text-[#1E40AF] font-mono pt-1">
+                            <strong>UPI ID:</strong> {b.upiId} {b.upiProvider ? `(${b.upiProvider})` : ''}
+                          </p>
+                        )}
+                        {b.userQrBase64 && (
+                          <div className="pt-2 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailsUser(null);
+                                setQrModal({ user: detailsUser, bank: b });
+                              }}
+                              className="min-h-[32px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#1E40AF] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              View UPI QR Code
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <p className="text-slate-400 text-xs italic">No bank account or UPI ID linked yet.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0 bg-[#F8FAFC]">
+              <button
+                type="button"
+                onClick={() => {
+                  const u = detailsUser;
+                  setDetailsUser(null);
+                  openBalanceModal(u);
+                }}
+                className="min-h-[38px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#1E40AF] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                Edit Balance
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailsUser(null)}
+                className="min-h-[38px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
