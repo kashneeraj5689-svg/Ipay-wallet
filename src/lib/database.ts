@@ -1461,6 +1461,8 @@ export function subscribeAdminRealtimeData(onChange: () => void): () => void {
   watchPath('appeals');
   watchPath('usdtOrders');
   watchPath('bankAccounts');
+  watchPath('paymentAccounts');
+  watchPath('paymentMethods');
   watchPath('settings');
 
   return () => {
@@ -2536,6 +2538,104 @@ export async function getAllBankAccounts(): Promise<Record<string, BankAccount>>
   }
 }
 
+function mergePaymentMethodsMaps(
+  paMap: Record<string, LocalPaymentMethodsNode>,
+  pmMap: Record<string, LocalPaymentMethodsNode>,
+  bankMap: Record<string, BankAccount>
+): Record<string, UserPaymentMethods> {
+  const allUids = new Set<string>([
+    ...Object.keys(paMap || {}),
+    ...Object.keys(pmMap || {}),
+    ...Object.keys(bankMap || {}),
+  ]);
+
+  const result: Record<string, UserPaymentMethods> = {};
+
+  for (const uid of allUids) {
+    if (!uid) continue;
+    const pa = paMap?.[uid] ? mapMethodsSnapshot(paMap[uid]) : { upi: [], bank: [] };
+    const pm = pmMap?.[uid] ? mapMethodsSnapshot(pmMap[uid]) : { upi: [], bank: [] };
+    const legacy = bankMap?.[uid]
+      ? mapMethodsSnapshot(bankAccountToPaymentMethodsNode(bankMap[uid]))
+      : { upi: [], bank: [] };
+
+    const upiByAddress = new Map<string, PaymentMethodUpi>();
+    for (const item of [...pa.upi, ...pm.upi, ...legacy.upi]) {
+      const key = (item.upiId || '').trim().toLowerCase();
+      if (!key) continue;
+      const existing = upiByAddress.get(key);
+      if (!existing) {
+        upiByAddress.set(key, item);
+      } else if (!existing.qrBase64 && item.qrBase64) {
+        upiByAddress.set(key, { ...existing, qrBase64: item.qrBase64 });
+      }
+    }
+
+    const bankByAccount = new Map<string, PaymentMethodBank>();
+    for (const item of [...pa.bank, ...pm.bank, ...legacy.bank]) {
+      const key = (item.accountNumber || '').trim();
+      if (!key) continue;
+      if (!bankByAccount.has(key)) {
+        bankByAccount.set(key, item);
+      }
+    }
+
+    result[uid] = {
+      upi: Array.from(upiByAddress.values()).sort((a, b) => b.createdAt - a.createdAt),
+      bank: Array.from(bankByAccount.values()).sort((a, b) => b.createdAt - a.createdAt),
+    };
+  }
+
+  return result;
+}
+
+export async function getAllPaymentMethods(): Promise<Record<string, UserPaymentMethods>> {
+  const store = readLocalStore();
+  const db = getRealtimeDb();
+  if (!db) {
+    return mergePaymentMethodsMaps(
+      store.paymentAccounts || {},
+      store.paymentMethods || {},
+      store.bankAccounts || {}
+    );
+  }
+
+  try {
+    const [paSnap, pmSnap, bankSnap] = await withRtdbTimeout(
+      Promise.all([
+        get(ref(db, 'paymentAccounts')).catch(() => null),
+        get(ref(db, 'paymentMethods')).catch(() => null),
+        get(ref(db, 'bankAccounts')).catch(() => null),
+      ])
+    );
+
+    const paMap =
+      paSnap && paSnap.exists()
+        ? (paSnap.val() as Record<string, LocalPaymentMethodsNode>)
+        : {};
+    const pmMap =
+      pmSnap && pmSnap.exists()
+        ? (pmSnap.val() as Record<string, LocalPaymentMethodsNode>)
+        : {};
+    const bankMap =
+      bankSnap && bankSnap.exists()
+        ? (bankSnap.val() as Record<string, BankAccount>)
+        : {};
+
+    return mergePaymentMethodsMaps(
+      { ...(store.paymentAccounts || {}), ...paMap },
+      { ...(store.paymentMethods || {}), ...pmMap },
+      { ...(store.bankAccounts || {}), ...bankMap }
+    );
+  } catch (err) {
+    if (shouldFallbackToLocalStore(err)) {
+      markRealtimeDbOfflineFallback();
+      return getAllPaymentMethods();
+    }
+    throw err;
+  }
+}
+
 export async function createBuyOrder(input: {
   user: UserRecord;
   amount: number;
@@ -2782,6 +2882,7 @@ export async function createSellInrOrder(input: {
   payerUpiId?: string;
 }): Promise<{
   order: OrderRecord;
+  marketOrder: MarketOrder;
   newWalletBalance: number;
   newFrozenBalance: number;
 }> {
@@ -2793,11 +2894,35 @@ export async function createSellInrOrder(input: {
     throw new Error('Minimum Sell INR amount is ₹100.');
   }
 
+  const commissionRate = 4;
+  const commissionAmount = Math.round((amount * commissionRate) / 100);
+  const totalReturn = amount + commissionAmount;
   const now = Date.now();
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   const orderId = generateId('SELL');
+  const marketOrderId = generateId('MKT');
   const txId = generateId('TXN');
+
+  const marketRecord: MarketOrder = {
+    id: marketOrderId,
+    amount,
+    commissionRate,
+    commissionAmount,
+    totalReturn,
+    upiId: input.payerUpiId || '',
+    upiApp: input.payoutMethod,
+    qrUrl: '',
+    status: 'active',
+    sellerUid: input.user.uid,
+    sellerName: input.user.name,
+    sellerOrderId: orderId,
+    claimedByUid: '',
+    claimedByName: '',
+    utrNumber: '',
+    proofImageBase64: '',
+    createdAt: now,
+  };
 
   const orderBody: Omit<OrderRecord, 'orderId'> = {
     uid: input.user.uid,
@@ -2805,9 +2930,9 @@ export async function createSellInrOrder(input: {
     userMobile: input.user.mobile,
     type: 'sell_inr',
     amount,
-    commissionRate: 0,
-    commissionAmount: 0,
-    totalPayout: amount,
+    commissionRate,
+    commissionAmount,
+    totalPayout: totalReturn,
     utrNumber: '',
     proofImageBase64: '',
     payerUpiId: input.payerUpiId || '',
@@ -2815,6 +2940,8 @@ export async function createSellInrOrder(input: {
     payoutDetails: input.payoutDetails,
     status: 'pending',
     createdAt: now,
+    marketOrderId,
+    isEscrowHeld: true,
   };
 
   let newWalletBalance = 0;
@@ -2846,6 +2973,10 @@ export async function createSellInrOrder(input: {
         frozenBalance: newFrozenBalance,
       });
       tx.set(
+        doc(firestoreDb, 'marketOrders', marketOrderId),
+        stripUndefined(marketRecord)
+      );
+      tx.set(
         doc(firestoreDb, 'orders', orderId),
         stripUndefined({ orderId, ...orderBody })
       );
@@ -2854,8 +2985,8 @@ export async function createSellInrOrder(input: {
         buildFirestoreTransactionPayload(txId, {
           uid: input.user.uid,
           type: 'sell_inr_created',
-          title: `Sell INR Request (-₹${amount.toLocaleString('en-IN')})`,
-          message: `Sell order ₹${amount.toLocaleString('en-IN')} submitted to admin via ${input.payoutMethod === 'bank' ? 'Bank Account' : 'UPI'}.`,
+          title: `Sell Order ₹${amount.toLocaleString('en-IN')} Placed`,
+          message: `Sell order ₹${amount.toLocaleString('en-IN')} listed in market pool.`,
           status: 'info',
           amount: -amount,
           balanceAfter: newWalletBalance,
@@ -2877,11 +3008,14 @@ export async function createSellInrOrder(input: {
     store.users[input.user.uid].balance = newWalletBalance;
     store.users[input.user.uid].frozenBalance = newFrozenBalance;
   }
+  const { id: _omitMid, ...marketRest } = marketRecord;
+  void _omitMid;
+  store.marketOrders[marketOrderId] = marketRest;
   store.orders[orderId] = orderBody;
   appendTransactionLocal(store, {
     uid: input.user.uid,
     type: 'sell_inr_created',
-    title: `Sell INR Request (-₹${amount.toLocaleString('en-IN')})`,
+    title: `Sell Order ₹${amount.toLocaleString('en-IN')} Placed`,
     amount: -amount,
     balanceAfter: newWalletBalance,
     orderId,
@@ -2891,6 +3025,7 @@ export async function createSellInrOrder(input: {
 
   return {
     order: { orderId, ...orderBody },
+    marketOrder: marketRecord,
     newWalletBalance,
     newFrozenBalance,
   };

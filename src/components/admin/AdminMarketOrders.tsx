@@ -10,8 +10,21 @@ import {
   Clock,
   Store,
   XCircle,
+  Copy,
+  Eye,
+  X,
+  CreditCard,
+  Building2,
 } from 'lucide-react';
-import type { AppSettings, MarketOrder, MarketOrderStatus } from '../../types/ipay';
+import type {
+  AppSettings,
+  BankAccount,
+  MarketOrder,
+  MarketOrderStatus,
+  PaymentMethodBank,
+  PaymentMethodUpi,
+  UserPaymentMethods,
+} from '../../types/ipay';
 import {
   adminCancelMarketOrder,
   adminDeleteMarketOrder,
@@ -20,6 +33,7 @@ import {
 } from '../../lib/database';
 import {
   compressImageToBase64,
+  copyText,
   formatDateTime,
   formatINR,
   isValidSafeImageUrl,
@@ -28,19 +42,105 @@ import { useToast } from '../Toast';
 
 interface AdminMarketOrdersProps {
   marketOrders: MarketOrder[];
+  bankAccounts?: Record<string, BankAccount>;
+  paymentMethodsMap?: Record<string, UserPaymentMethods>;
   settings: AppSettings;
   onUpdated: () => Promise<void>;
 }
 
 const PRESET_AMOUNTS = [2000, 5000, 10000, 25000, 50000];
 
+function resolveSellerMethods(
+  uid: string | undefined,
+  paymentMethodsMap: Record<string, UserPaymentMethods>,
+  bankAccounts: Record<string, BankAccount>
+): UserPaymentMethods {
+  if (!uid) return { upi: [], bank: [] };
+  const cached = paymentMethodsMap[uid];
+  const legacy = bankAccounts[uid];
+
+  const upiMap = new Map<string, PaymentMethodUpi>();
+  const pushUpi = (item: PaymentMethodUpi) => {
+    const key = (item.upiId || '').trim().toLowerCase();
+    if (!key) return;
+    const prev = upiMap.get(key);
+    if (!prev) {
+      upiMap.set(key, item);
+    } else if (!prev.qrBase64 && item.qrBase64) {
+      upiMap.set(key, { ...prev, qrBase64: item.qrBase64 });
+    }
+  };
+
+  if (cached?.upi) cached.upi.forEach(pushUpi);
+  if (legacy) {
+    if (Array.isArray(legacy.upiAccounts) && legacy.upiAccounts.length > 0) {
+      legacy.upiAccounts.forEach((item) => {
+        if (!item?.upiId) return;
+        pushUpi({
+          id: item.id || item.upiId,
+          type: 'upi',
+          upiApp: item.upiProvider || 'upi',
+          holderName: item.holderName || legacy.accountHolder || '',
+          upiId: item.upiId,
+          qrBase64: item.userQrBase64 || '',
+          isAvailable: item.enabled !== false,
+          createdAt: Number(item.createdAt || 0),
+        });
+      });
+    } else if (legacy.upiId) {
+      pushUpi({
+        id: legacy.upiId,
+        type: 'upi',
+        upiApp: legacy.upiProvider || 'upi',
+        holderName: legacy.accountHolder || '',
+        upiId: legacy.upiId,
+        qrBase64: legacy.userQrBase64 || '',
+        isAvailable: true,
+        createdAt: 0,
+      });
+    }
+  }
+
+  const bankMap = new Map<string, PaymentMethodBank>();
+  const pushBank = (item: PaymentMethodBank) => {
+    const key = (item.accountNumber || '').trim();
+    if (!key) return;
+    if (!bankMap.has(key)) bankMap.set(key, item);
+  };
+
+  if (cached?.bank) cached.bank.forEach(pushBank);
+  if (legacy && legacy.accountNumber) {
+    pushBank({
+      id: legacy.accountNumber,
+      type: 'bank',
+      accountHolder: legacy.accountHolder || '',
+      bankName: legacy.bankName || '',
+      accountNumber: legacy.accountNumber,
+      ifsc: legacy.ifsc || '',
+      isAvailable: true,
+      createdAt: 0,
+    });
+  }
+
+  return {
+    upi: Array.from(upiMap.values()),
+    bank: Array.from(bankMap.values()),
+  };
+}
+
 export function AdminMarketOrders({
   marketOrders = [],
+  bankAccounts = {},
+  paymentMethodsMap = {},
   settings,
   onUpdated,
 }: AdminMarketOrdersProps) {
   const { showToast } = useToast();
   const safeMarketOrders = Array.isArray(marketOrders) ? marketOrders : [];
+  const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
+  const safePaymentMethods =
+    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+
   const [amountStr, setAmountStr] = useState('10000');
   const [upiApp, setUpiApp] = useState('mobikwik');
   const [upiId, setUpiId] = useState(settings?.adminUpiId || '');
@@ -52,6 +152,7 @@ export function AdminMarketOrders({
   const [busyCancelId, setBusyCancelId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [inspectItem, setInspectItem] = useState<MarketOrder | null>(null);
 
   useEffect(() => {
     if (useDefaultPayment) {
@@ -59,6 +160,12 @@ export function AdminMarketOrders({
       setQrUrl(settings?.adminQrUrl || '');
     }
   }, [settings, useDefaultPayment]);
+
+  const handleCopy = async (value: string, label: string) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
+  };
 
   const amount = Math.max(0, Number(amountStr) || 0);
   const commissionRate = Number(settings.commissionPercent || 4);
@@ -171,13 +278,17 @@ export function AdminMarketOrders({
 
   const effectiveQr = useDefaultPayment ? settings?.adminQrUrl || '' : qrUrl || '';
 
+  const inspectSellerMethods = inspectItem
+    ? resolveSellerMethods(inspectItem.sellerUid, safePaymentMethods, safeBankAccounts)
+    : { upi: [], bank: [] };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#0F172A]">All Market Orders</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Publish pool orders or cancel/delete any user or demo order with safe balance handling
+            Publish pool orders, verify seller UPI/bank details, or manage any active market order
           </p>
         </div>
 
@@ -509,9 +620,18 @@ export function AdminMarketOrders({
                     item.status !== 'completed' &&
                     item.status !== 'cancelled' &&
                     item.status !== 'cancelled_by_admin';
+                  const sellerMethods = resolveSellerMethods(
+                    item.sellerUid,
+                    safePaymentMethods,
+                    safeBankAccounts
+                  );
+                  const displayUpi = item.upiId || sellerMethods.upi[0]?.upiId || '';
+                  const extraUpiCount = sellerMethods.upi.filter(
+                    (u) => u.upiId.toLowerCase() !== displayUpi.toLowerCase()
+                  ).length;
 
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70">
+                    <tr key={item.id} className="hover:bg-slate-50/70 align-top">
                       <td className="py-3 px-4 whitespace-nowrap">
                         <p className="font-mono text-xs font-semibold text-[#0F172A]">{item.id}</p>
                         <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
@@ -527,24 +647,65 @@ export function AdminMarketOrders({
                       <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
                         {formatINR(item.totalReturn)}
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <p className="font-mono text-xs text-slate-700">{item.upiId}</p>
-                        {item.sellerName ? (
-                          <p className="text-[11px] font-medium text-[#1E40AF] mt-0.5">
-                            Seller: {item.sellerName}
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-slate-400 mt-0.5">Admin / Demo Order</p>
-                        )}
+                      <td className="py-3 px-4 min-w-[230px]">
+                        <div className="space-y-1 text-xs">
+                          {displayUpi ? (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-semibold text-[#1E40AF]">
+                                {displayUpi}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(displayUpi, 'UPI ID')}
+                                className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                title={`Copy ${displayUpi}`}
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                Copy
+                              </button>
+                              {item.upiApp && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold uppercase">
+                                  {item.upiApp}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+                              No UPI Linked
+                            </span>
+                          )}
+
+                          {item.sellerName ? (
+                            <p className="text-[11px] font-medium text-[#0F172A]">
+                              Seller: {item.sellerName}
+                              {extraUpiCount > 0 && (
+                                <span className="text-[#1E40AF] ml-1">
+                                  (+{extraUpiCount} linked UPI)
+                                </span>
+                              )}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-400">Admin / Demo Order</p>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
                         {item.claimedByName ? (
                           <div>
                             <p className="font-semibold text-[#0F172A]">{item.claimedByName}</p>
                             {item.utrNumber && (
-                              <p className="font-mono text-[11px] text-slate-500">
-                                UTR: {item.utrNumber}
-                              </p>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  UTR: {item.utrNumber}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(item.utrNumber, 'UTR')}
+                                  className="px-1 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
                             )}
                           </div>
                         ) : (
@@ -596,6 +757,16 @@ export function AdminMarketOrders({
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setInspectItem(item)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            title="Inspect UPI, bank, and proof details"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Inspect
+                          </button>
+
                           <button
                             type="button"
                             disabled={!canCancel || isCancelling || isDeleting}
@@ -670,6 +841,230 @@ export function AdminMarketOrders({
           </div>
         )}
       </div>
+
+      {/* Market Order Inspection Modal */}
+      {inspectItem && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#F8FAFC] shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">Market Order Details</h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5">
+                  {inspectItem.id} · {inspectItem.sellerName || 'Admin / Demo Order'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectItem(null)}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                aria-label="Close market order modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Order Summary */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <p className="text-slate-500 text-[11px]">Amount</p>
+                  <p className="font-bold font-mono text-[#0F172A] mt-0.5">
+                    {formatINR(inspectItem.amount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500 text-[11px]">Commission ({inspectItem.commissionRate}%)</p>
+                  <p className="font-bold font-mono text-[#10B981] mt-0.5">
+                    +{formatINR(inspectItem.commissionAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500 text-[11px]">Total Return</p>
+                  <p className="font-bold font-mono text-[#0F172A] mt-0.5">
+                    {formatINR(inspectItem.totalReturn)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Order Destination UPI */}
+              <div className="rounded-xl bg-blue-50/50 border border-blue-200 p-4 space-y-2">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#1E40AF]" />
+                  Order Payout UPI
+                </p>
+                {inspectItem.upiId ? (
+                  <div className="rounded-lg bg-white border border-blue-200/80 p-3 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-[#1E40AF]">
+                        {inspectItem.upiId}
+                      </span>
+                      {inspectItem.upiApp && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1E40AF] text-[10px] font-bold uppercase">
+                          {inspectItem.upiApp}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(inspectItem.upiId, 'Order UPI ID')}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy UPI
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-slate-500 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    No direct UPI on order record
+                  </p>
+                )}
+
+                {inspectItem.qrUrl && isValidSafeImageUrl(inspectItem.qrUrl) && (
+                  <div className="flex items-center justify-center rounded-xl border border-blue-200 bg-white p-3">
+                    <img
+                      src={inspectItem.qrUrl}
+                      alt={`Order QR for ${inspectItem.id}`}
+                      className="max-h-48 w-auto object-contain"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Seller Linked UPIs & Bank Accounts */}
+              {inspectItem.sellerUid && (
+                <>
+                  <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                    <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-[#1E40AF]" />
+                      Seller Linked / Saved UPI ({inspectSellerMethods.upi.length})
+                    </p>
+                    {inspectSellerMethods.upi.length === 0 ? (
+                      <p className="text-slate-500">No UPI Linked</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {inspectSellerMethods.upi.map((u) => (
+                          <div
+                            key={u.id || u.upiId}
+                            className="rounded-lg bg-white border border-slate-200 p-2.5 flex items-center justify-between gap-2 flex-wrap"
+                          >
+                            <div>
+                              <span className="font-mono font-bold text-[#1E40AF]">{u.upiId}</span>
+                              <span className="text-slate-500 ml-2">
+                                ({u.holderName || inspectItem.sellerName} ·{' '}
+                                {(u.upiApp || 'UPI').toUpperCase()})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(u.upiId, 'Seller UPI ID')}
+                              className="px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Copy className="w-3 h-3" />
+                              Copy
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {inspectSellerMethods.bank.length > 0 && (
+                    <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                      <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                        <Building2 className="w-4 h-4 text-slate-600" />
+                        Seller Bank Accounts ({inspectSellerMethods.bank.length})
+                      </p>
+                      <div className="space-y-2">
+                        {inspectSellerMethods.bank.map((b) => (
+                          <div
+                            key={b.id || b.accountNumber}
+                            className="rounded-lg bg-white border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                          >
+                            <p>
+                              <strong>Holder:</strong> {b.accountHolder}
+                            </p>
+                            <p>
+                              <strong>Bank:</strong> {b.bankName}
+                            </p>
+                            <div className="flex items-center justify-between gap-2 font-mono">
+                              <span>A/C: {b.accountNumber}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(b.accountNumber, 'Account Number')}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                Copy
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 font-mono">
+                              <span>IFSC: {b.ifsc}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(b.ifsc, 'IFSC')}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Copy className="w-2.5 h-2.5" />
+                                Copy
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* Buyer Claim & Payment Proof */}
+              {inspectItem.claimedByName && (
+                <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                  <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
+                    Buyer Claim &amp; Proof
+                  </p>
+                  <p>
+                    <strong>Claimed By:</strong> {inspectItem.claimedByName}
+                  </p>
+                  {inspectItem.utrNumber && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono">
+                        <strong>UTR:</strong> {inspectItem.utrNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(inspectItem.utrNumber, 'UTR')}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        Copy UTR
+                      </button>
+                    </div>
+                  )}
+                  {(inspectItem.proofImageBase64 || inspectItem.paymentScreenshot) && (
+                    <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 mt-2">
+                      <img
+                        src={inspectItem.proofImageBase64 || inspectItem.paymentScreenshot}
+                        alt={`Buyer proof for ${inspectItem.id}`}
+                        className="max-h-56 w-auto object-contain"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end bg-white shrink-0">
+              <button
+                type="button"
+                onClick={() => setInspectItem(null)}
+                className="min-h-[38px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

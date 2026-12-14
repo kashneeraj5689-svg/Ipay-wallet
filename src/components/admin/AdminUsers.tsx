@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Search,
   ShieldCheck,
@@ -8,33 +8,147 @@ import {
   X,
   Wallet,
   Copy,
-  Info,
   User,
   Phone,
   Mail,
   Calendar,
   Shield,
+  CreditCard,
+  Building2,
 } from 'lucide-react';
-import type { BankAccount, UserRecord } from '../../types/ipay';
-import { adminUpdateUserBalance, toggleUserStatus } from '../../lib/database';
-import { copyText, formatDateTime, formatINR } from '../../lib/utils';
+import type {
+  BankAccount,
+  PaymentMethodBank,
+  PaymentMethodUpi,
+  UserPaymentMethods,
+  UserRecord,
+} from '../../types/ipay';
+import {
+  adminUpdateUserBalance,
+  getUserPaymentMethods,
+  toggleUserStatus,
+} from '../../lib/database';
+import { copyText, formatDateTime, formatINR, isValidSafeImageUrl } from '../../lib/utils';
 import { useToast } from '../Toast';
 
 interface AdminUsersProps {
   users: UserRecord[];
   bankAccounts: Record<string, BankAccount>;
+  paymentMethodsMap?: Record<string, UserPaymentMethods>;
   onUpdated: () => Promise<void>;
 }
 
-export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUsersProps) {
+function resolveUserMethods(
+  uid: string,
+  paymentMethodsMap: Record<string, UserPaymentMethods>,
+  bankAccounts: Record<string, BankAccount>,
+  liveOverride?: UserPaymentMethods | null
+): UserPaymentMethods {
+  const cached = paymentMethodsMap[uid];
+  const legacy = bankAccounts[uid];
+
+  const upiMap = new Map<string, PaymentMethodUpi>();
+  const pushUpi = (item: PaymentMethodUpi) => {
+    const key = (item.upiId || '').trim().toLowerCase();
+    if (!key) return;
+    const prev = upiMap.get(key);
+    if (!prev) {
+      upiMap.set(key, item);
+    } else if (!prev.qrBase64 && item.qrBase64) {
+      upiMap.set(key, { ...prev, qrBase64: item.qrBase64 });
+    }
+  };
+
+  if (liveOverride?.upi) {
+    liveOverride.upi.forEach(pushUpi);
+  }
+  if (cached?.upi) {
+    cached.upi.forEach(pushUpi);
+  }
+  if (legacy) {
+    if (Array.isArray(legacy.upiAccounts) && legacy.upiAccounts.length > 0) {
+      legacy.upiAccounts.forEach((item) => {
+        if (!item?.upiId) return;
+        pushUpi({
+          id: item.id || item.upiId,
+          type: 'upi',
+          upiApp: item.upiProvider || 'upi',
+          holderName: item.holderName || legacy.accountHolder || '',
+          upiId: item.upiId,
+          qrBase64: item.userQrBase64 || '',
+          isAvailable: item.enabled !== false,
+          createdAt: Number(item.createdAt || 0),
+        });
+      });
+    } else if (legacy.upiId) {
+      pushUpi({
+        id: legacy.upiId,
+        type: 'upi',
+        upiApp: legacy.upiProvider || 'upi',
+        holderName: legacy.accountHolder || '',
+        upiId: legacy.upiId,
+        qrBase64: legacy.userQrBase64 || '',
+        isAvailable: true,
+        createdAt: 0,
+      });
+    }
+  }
+
+  const bankMap = new Map<string, PaymentMethodBank>();
+  const pushBank = (item: PaymentMethodBank) => {
+    const key = (item.accountNumber || '').trim();
+    if (!key) return;
+    if (!bankMap.has(key)) {
+      bankMap.set(key, item);
+    }
+  };
+
+  if (liveOverride?.bank) {
+    liveOverride.bank.forEach(pushBank);
+  }
+  if (cached?.bank) {
+    cached.bank.forEach(pushBank);
+  }
+  if (legacy && legacy.accountNumber) {
+    pushBank({
+      id: legacy.accountNumber,
+      type: 'bank',
+      accountHolder: legacy.accountHolder || '',
+      bankName: legacy.bankName || '',
+      accountNumber: legacy.accountNumber,
+      ifsc: legacy.ifsc || '',
+      isAvailable: true,
+      createdAt: 0,
+    });
+  }
+
+  return {
+    upi: Array.from(upiMap.values()),
+    bank: Array.from(bankMap.values()),
+  };
+}
+
+export function AdminUsers({
+  users = [],
+  bankAccounts = {},
+  paymentMethodsMap = {},
+  onUpdated,
+}: AdminUsersProps) {
   const { showToast } = useToast();
   const safeUsers = Array.isArray(users) ? users : [];
   const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
+  const safePaymentMethods =
+    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+
   const [search, setSearch] = useState('');
   const [togglingUid, setTogglingUid] = useState<string | null>(null);
   const [qrModal, setQrModal] = useState<{
     user: UserRecord;
-    bank: BankAccount;
+    upiId: string;
+    holderName?: string;
+    upiApp?: string;
+    qrUrl: string;
+    bankSummary?: string;
   } | null>(null);
   const [balanceModalUser, setBalanceModalUser] = useState<UserRecord | null>(null);
   const [balanceMode, setBalanceMode] = useState<'add' | 'deduct' | 'set'>('add');
@@ -42,19 +156,67 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
   const [balanceReason, setBalanceReason] = useState('');
   const [updatingBalance, setUpdatingBalance] = useState(false);
   const [detailsUser, setDetailsUser] = useState<UserRecord | null>(null);
+  const [liveDetailsMethods, setLiveDetailsMethods] = useState<UserPaymentMethods | null>(null);
+  const [loadingDetailsMethods, setLoadingDetailsMethods] = useState(false);
+
+  useEffect(() => {
+    if (!detailsUser?.uid) {
+      setLiveDetailsMethods(null);
+      setLoadingDetailsMethods(false);
+      return;
+    }
+    let active = true;
+    setLoadingDetailsMethods(true);
+    getUserPaymentMethods(detailsUser.uid)
+      .then((res) => {
+        if (active) {
+          setLiveDetailsMethods(res);
+        }
+      })
+      .catch(() => {
+        // Keep cached map fallback
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingDetailsMethods(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [detailsUser?.uid]);
+
+  const handleCopy = async (value: string, label: string) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
+  };
 
   const q = search.trim().toLowerCase();
   const filtered = safeUsers.filter((u) => {
     if (!q) return true;
-    const bank = safeBankAccounts[u.uid];
+    const methods = resolveUserMethods(u.uid, safePaymentMethods, safeBankAccounts);
+    const upiMatch = methods.upi.some(
+      (item) =>
+        (item.upiId || '').toLowerCase().includes(q) ||
+        (item.holderName || '').toLowerCase().includes(q) ||
+        (item.upiApp || '').toLowerCase().includes(q)
+    );
+    const bankMatch = methods.bank.some(
+      (item) =>
+        (item.bankName || '').toLowerCase().includes(q) ||
+        (item.accountNumber || '').includes(q) ||
+        (item.ifsc || '').toLowerCase().includes(q) ||
+        (item.accountHolder || '').toLowerCase().includes(q)
+    );
     return (
       (u.name || '').toLowerCase().includes(q) ||
       (u.mobile || '').includes(q) ||
       (u.email || '').toLowerCase().includes(q) ||
       (u.referralCode || '').toLowerCase().includes(q) ||
-      (bank?.bankName || '').toLowerCase().includes(q) ||
-      (bank?.accountNumber || '').includes(q) ||
-      (bank?.upiId || '').toLowerCase().includes(q)
+      (u.uid || '').toLowerCase().includes(q) ||
+      upiMatch ||
+      bankMatch
     );
   });
 
@@ -86,7 +248,11 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
     e.preventDefault();
     if (!balanceModalUser) return;
     const amount = Number(balanceAmountStr);
-    if (!Number.isFinite(amount) || (balanceMode !== 'set' && amount <= 0) || (balanceMode === 'set' && amount < 0)) {
+    if (
+      !Number.isFinite(amount) ||
+      (balanceMode !== 'set' && amount <= 0) ||
+      (balanceMode === 'set' && amount < 0)
+    ) {
       showToast('Please enter a valid INR amount.', 'error');
       return;
     }
@@ -114,6 +280,10 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
       setUpdatingBalance(false);
     }
   };
+
+  const modalMethods = detailsUser
+    ? resolveUserMethods(detailsUser.uid, safePaymentMethods, safeBankAccounts, liveDetailsMethods)
+    : { upi: [], bank: [] };
 
   return (
     <div className="space-y-5">
@@ -153,17 +323,18 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                   <th className="py-3.5 px-4">Referral</th>
                   <th className="py-3.5 px-4 text-right">Wallet Balance</th>
                   <th className="py-3.5 px-4 text-right">Total Commission</th>
-                  <th className="py-3.5 px-4">Linked Bank &amp; UPI</th>
+                  <th className="py-3.5 px-4">Linked UPI &amp; Bank</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-4 text-right">Control</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((user) => {
-                  const bank = safeBankAccounts[user.uid];
+                  const methods = resolveUserMethods(user.uid, safePaymentMethods, safeBankAccounts);
+                  const primaryBank = methods.bank[0];
                   const busy = togglingUid === user.uid;
                   return (
-                    <tr key={user.uid} className="hover:bg-slate-50/70">
+                    <tr key={user.uid} className="hover:bg-slate-50/70 align-top">
                       <td className="py-3.5 px-4">
                         <button
                           type="button"
@@ -171,7 +342,9 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                           className="text-left group cursor-pointer"
                         >
                           <div className="flex items-center gap-1.5">
-                            <p className="font-bold text-[#0F172A] group-hover:text-[#1E40AF] transition-colors">{user.name}</p>
+                            <p className="font-bold text-[#0F172A] group-hover:text-[#1E40AF] transition-colors">
+                              {user.name}
+                            </p>
                             {user.role === 'admin' && (
                               <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
                                 Admin
@@ -182,7 +355,9 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                           {user.email && <p className="text-xs text-slate-500">{user.email}</p>}
                           <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums flex items-center gap-1">
                             <span>Joined {formatDateTime(user.createdAt)}</span>
-                            <span className="text-[#1E40AF] font-semibold underline">· View Details</span>
+                            <span className="text-[#1E40AF] font-semibold underline">
+                              · View Details
+                            </span>
                           </p>
                         </button>
                       </td>
@@ -212,39 +387,82 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                       <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981] whitespace-nowrap">
                         {formatINR(user.totalCommission)}
                       </td>
-                      <td className="py-3.5 px-4 min-w-[240px]">
-                        {bank ? (
-                          <div className="text-xs space-y-1">
-                            <p className="font-semibold text-[#0F172A]">
-                              {bank.bankName} · {bank.accountHolder}
-                            </p>
-                            <p className="font-mono text-slate-600">
-                              A/C {bank.accountNumber} · {bank.ifsc}
-                            </p>
-                            {(bank.upiId || bank.userQrBase64) && (
-                              <div className="flex items-center flex-wrap gap-2 pt-0.5">
-                                {bank.upiId && (
-                                  <span className="font-mono text-[#1E40AF]">
-                                    UPI: {bank.upiId}
-                                    {bank.upiProvider ? ` (${bank.upiProvider})` : ''}
-                                  </span>
-                                )}
-                                {bank.userQrBase64 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setQrModal({ user, bank })}
-                                    className="min-h-[28px] px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <QrCode className="w-3 h-3" />
-                                    View QR
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-slate-400">Not linked</span>
-                        )}
+                      <td className="py-3.5 px-4 min-w-[270px]">
+                        <div className="text-xs space-y-2">
+                          {/* Linked / Saved UPIs */}
+                          {methods.upi.length > 0 ? (
+                            <div className="space-y-1.5">
+                              {methods.upi.map((upiItem) => (
+                                <div
+                                  key={upiItem.id || upiItem.upiId}
+                                  className="rounded-lg bg-blue-50/70 border border-blue-200/80 px-2.5 py-1.5 space-y-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-mono font-semibold text-[#1E40AF] break-all">
+                                      {upiItem.upiId}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCopy(upiItem.upiId, 'UPI ID')}
+                                      className="shrink-0 min-h-[24px] px-2 rounded-md bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                      title={`Copy ${upiItem.upiId}`}
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                      Copy
+                                    </button>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                                    <span className="truncate">
+                                      {upiItem.holderName || 'UPI User'}
+                                      {upiItem.upiApp ? ` · ${upiItem.upiApp.toUpperCase()}` : ''}
+                                    </span>
+                                    {upiItem.qrBase64 && isValidSafeImageUrl(upiItem.qrBase64) && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setQrModal({
+                                            user,
+                                            upiId: upiItem.upiId,
+                                            holderName: upiItem.holderName,
+                                            upiApp: upiItem.upiApp,
+                                            qrUrl: upiItem.qrBase64 || '',
+                                            bankSummary: primaryBank
+                                              ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                                              : undefined,
+                                          })
+                                        }
+                                        className="shrink-0 px-1.5 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <QrCode className="w-3 h-3" />
+                                        QR
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px] font-medium">
+                              No UPI Linked
+                            </span>
+                          )}
+
+                          {/* Linked Bank Summary */}
+                          {methods.bank.length > 0 && (
+                            <div className="pt-0.5 space-y-0.5">
+                              {methods.bank.map((bankItem) => (
+                                <div key={bankItem.id || bankItem.accountNumber} className="text-[11px]">
+                                  <p className="font-semibold text-[#0F172A]">
+                                    {bankItem.bankName} · {bankItem.accountHolder}
+                                  </p>
+                                  <p className="font-mono text-slate-600">
+                                    A/C {bankItem.accountNumber} · {bankItem.ifsc}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         {user.status === 'active' ? (
@@ -261,6 +479,14 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsUser(user)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            Details
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => openBalanceModal(user)}
@@ -299,19 +525,29 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
         <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#0F172A]">User Payout UPI QR</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {qrModal.user.name} ·{' '}
-                  <span className="font-mono font-semibold text-[#1E40AF]">
-                    {qrModal.bank.upiId || 'No UPI ID'}
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  <span className="text-xs text-slate-500">{qrModal.user.name} ·</span>
+                  <span className="font-mono text-xs font-semibold text-[#1E40AF] break-all">
+                    {qrModal.upiId || 'No UPI ID'}
                   </span>
-                </p>
+                  {qrModal.upiId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(qrModal.upiId, 'UPI ID')}
+                      className="px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy
+                    </button>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setQrModal(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
                 aria-label="Close QR modal"
               >
                 <X className="w-4 h-4" />
@@ -320,19 +556,20 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
 
             <div className="p-4 bg-[#F8FAFC] space-y-3">
               <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs space-y-1">
-                <p className="font-semibold text-[#0F172A]">
-                  Account Holder: {qrModal.bank.accountHolder}
-                </p>
-                <p className="text-slate-600">
-                  {qrModal.bank.bankName} · A/C{' '}
-                  <span className="font-mono">{qrModal.bank.accountNumber}</span> ·{' '}
-                  <span className="font-mono">{qrModal.bank.ifsc}</span>
-                </p>
+                {qrModal.holderName && (
+                  <p className="font-semibold text-[#0F172A]">
+                    UPI Holder: {qrModal.holderName}{' '}
+                    {qrModal.upiApp ? `(${qrModal.upiApp.toUpperCase()})` : ''}
+                  </p>
+                )}
+                {qrModal.bankSummary && (
+                  <p className="text-slate-600 font-mono text-[11px]">{qrModal.bankSummary}</p>
+                )}
               </div>
 
               <div className="flex items-center justify-center">
                 <img
-                  src={qrModal.bank.userQrBase64}
+                  src={qrModal.qrUrl}
                   alt={`UPI QR for ${qrModal.user.name}`}
                   className="max-h-[55vh] w-auto object-contain rounded-xl border border-slate-200 bg-white p-2"
                 />
@@ -453,27 +690,37 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
 
       {/* Complete User Details Modal */}
       {detailsUser && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0 bg-[#F8FAFC]">
-              <div>
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-[#F8FAFC]">
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#0F172A]">Complete User Details</h3>
-                <p className="text-xs text-slate-500 font-mono mt-0.5">UID: {detailsUser.uid}</p>
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  <p className="text-xs text-slate-500 font-mono truncate">UID: {detailsUser.uid}</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(detailsUser.uid, 'User UID')}
+                    className="px-1.5 py-0.5 rounded bg-slate-200/70 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                    Copy UID
+                  </button>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setDetailsUser(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
                 aria-label="Close user details"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs">
               {/* Profile Card */}
               <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-3">
-                <p className="font-bold text-[#0F172A] text-sm flex items-center gap-2">
+                <p className="font-bold text-[#0F172A] text-sm flex items-center gap-2 flex-wrap">
                   <User className="w-4 h-4 text-[#1E40AF]" />
                   <span>{detailsUser.name}</span>
                   {detailsUser.role === 'admin' && (
@@ -482,10 +729,20 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                     </span>
                   )}
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-600">
-                  <div className="flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="font-mono font-semibold">+91 {detailsUser.mobile}</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-600">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono font-semibold">+91 {detailsUser.mobile}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(detailsUser.mobile, 'Mobile')}
+                      className="px-1.5 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                      Copy
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5 truncate">
                     <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -497,52 +754,234 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Shield className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span>Status: <strong className={detailsUser.status === 'active' ? 'text-emerald-600' : 'text-red-600'}>{detailsUser.status}</strong></span>
+                    <span>
+                      Status:{' '}
+                      <strong
+                        className={
+                          detailsUser.status === 'active' ? 'text-emerald-600' : 'text-red-600'
+                        }
+                      >
+                        {detailsUser.status}
+                      </strong>
+                    </span>
                   </div>
                 </div>
               </div>
 
               {/* Referral & Network Info */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
-                  <p className="font-semibold text-slate-500">Referral Code</p>
-                  <p className="font-mono font-bold text-[#0F172A] text-sm">{detailsUser.referralCode || '—'}</p>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-500">Referral Code</p>
+                    <p className="font-mono font-bold text-[#0F172A] text-sm mt-0.5">
+                      {detailsUser.referralCode || '—'}
+                    </p>
+                  </div>
+                  {detailsUser.referralCode && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(detailsUser.referralCode, 'Referral Code')}
+                      className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy
+                    </button>
+                  )}
                 </div>
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-0.5">
                   <p className="font-semibold text-slate-500">Referred By</p>
-                  <p className="font-mono font-bold text-[#0F172A] text-sm">{detailsUser.referredBy || 'Direct Signup'}</p>
+                  <p className="font-mono font-bold text-[#0F172A] text-sm">
+                    {detailsUser.referredBy || 'Direct Signup'}
+                  </p>
                 </div>
               </div>
 
               {/* Financial Balances */}
               <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
-                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">Wallet &amp; Balances</p>
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
+                  Wallet &amp; Balances
+                </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   <div>
                     <p className="text-slate-500 text-[11px]">Wallet Balance</p>
-                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">{formatINR(detailsUser.walletBalance || 0)}</p>
+                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">
+                      {formatINR(detailsUser.walletBalance || 0)}
+                    </p>
                   </div>
                   <div>
                     <p className="text-slate-500 text-[11px]">USDT Balance</p>
-                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">{detailsUser.usdtBalance || 0} USDT</p>
+                    <p className="text-sm font-bold font-mono text-[#0F172A] mt-0.5">
+                      {detailsUser.usdtBalance || 0} USDT
+                    </p>
                   </div>
                   <div>
                     <p className="text-slate-500 text-[11px]">Total Commission</p>
-                    <p className="text-sm font-bold font-mono text-[#10B981] mt-0.5">{formatINR(detailsUser.totalCommission || 0)}</p>
+                    <p className="text-sm font-bold font-mono text-[#10B981] mt-0.5">
+                      {formatINR(detailsUser.totalCommission || 0)}
+                    </p>
                   </div>
                   {Number(detailsUser.frozenBalance || 0) > 0 && (
                     <div>
                       <p className="text-slate-500 text-[11px]">Reserved Escrow</p>
-                      <p className="text-sm font-bold font-mono text-amber-700 mt-0.5">{formatINR(detailsUser.frozenBalance || 0)}</p>
+                      <p className="text-sm font-bold font-mono text-amber-700 mt-0.5">
+                        {formatINR(detailsUser.frozenBalance || 0)}
+                      </p>
                     </div>
                   )}
                   {Number(detailsUser.appealHoldBalance || 0) > 0 && (
                     <div>
                       <p className="text-slate-500 text-[11px]">Dispute Hold</p>
-                      <p className="text-sm font-bold font-mono text-rose-600 mt-0.5">{formatINR(detailsUser.appealHoldBalance || 0)}</p>
+                      <p className="text-sm font-bold font-mono text-rose-600 mt-0.5">
+                        {formatINR(detailsUser.appealHoldBalance || 0)}
+                      </p>
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Dedicated Linked / Saved UPI Section */}
+              <div className="rounded-xl bg-blue-50/50 border border-blue-200 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                    <CreditCard className="w-4 h-4 text-[#1E40AF]" />
+                    Linked / Saved UPI ({modalMethods.upi.length})
+                  </p>
+                  {loadingDetailsMethods && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[#1E40AF]">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Syncing...
+                    </span>
+                  )}
+                </div>
+
+                {modalMethods.upi.length === 0 ? (
+                  <div className="rounded-lg bg-white border border-slate-200 px-3.5 py-3 text-slate-500 text-xs font-medium">
+                    No UPI Linked
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {modalMethods.upi.map((upiItem) => (
+                      <div
+                        key={upiItem.id || upiItem.upiId}
+                        className="rounded-xl bg-white border border-blue-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-sm font-bold text-[#1E40AF] break-all">
+                              {upiItem.upiId}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1E40AF] text-[10px] font-bold uppercase">
+                              {upiItem.upiApp || 'UPI'}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                upiItem.isAvailable
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              }`}
+                            >
+                              {upiItem.isAvailable ? 'Active' : 'Disabled'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">
+                            Holder:{' '}
+                            <strong className="text-[#0F172A]">
+                              {upiItem.holderName || detailsUser.name}
+                            </strong>
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(upiItem.upiId, 'UPI ID')}
+                            className="min-h-[34px] px-3 rounded-lg bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy UPI
+                          </button>
+
+                          {upiItem.qrBase64 && isValidSafeImageUrl(upiItem.qrBase64) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const primaryBank = modalMethods.bank[0];
+                                setQrModal({
+                                  user: detailsUser,
+                                  upiId: upiItem.upiId,
+                                  holderName: upiItem.holderName,
+                                  upiApp: upiItem.upiApp,
+                                  qrUrl: upiItem.qrBase64 || '',
+                                  bankSummary: primaryBank
+                                    ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                                    : undefined,
+                                });
+                              }}
+                              className="min-h-[34px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              QR
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Saved Bank Accounts Section */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2.5">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-slate-600" />
+                  Saved Bank Accounts ({modalMethods.bank.length})
+                </p>
+
+                {modalMethods.bank.length === 0 ? (
+                  <p className="text-slate-400 text-xs italic">No bank account linked yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {modalMethods.bank.map((bankItem) => (
+                      <div
+                        key={bankItem.id || bankItem.accountNumber}
+                        className="rounded-xl bg-white border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"
+                      >
+                        <p className="text-slate-700">
+                          <strong>Account Holder:</strong> {bankItem.accountHolder}
+                        </p>
+                        <p className="text-slate-700">
+                          <strong>Bank Name:</strong> {bankItem.bankName}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 text-slate-700 font-mono">
+                          <span>
+                            <strong>A/C:</strong> {bankItem.accountNumber}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(bankItem.accountNumber, 'Account Number')}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                            Copy
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-slate-700 font-mono">
+                          <span>
+                            <strong>IFSC:</strong> {bankItem.ifsc}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(bankItem.ifsc, 'IFSC Code')}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Device & IP Tracking */}
@@ -554,48 +993,6 @@ export function AdminUsers({ users = [], bankAccounts = {}, onUpdated }: AdminUs
                 <p className="text-slate-500 text-[11px] truncate">
                   User-Agent: {detailsUser.userAgent || 'Not recorded'}
                 </p>
-              </div>
-
-              {/* Saved Bank Account & UPI Details */}
-              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
-                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">Saved Bank Account &amp; UPI</p>
-                {safeBankAccounts[detailsUser.uid] ? (
-                  (() => {
-                    const b = safeBankAccounts[detailsUser.uid];
-                    return (
-                      <div className="space-y-2 text-xs">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <p className="text-slate-700"><strong>Account Holder:</strong> {b.accountHolder}</p>
-                          <p className="text-slate-700"><strong>Bank Name:</strong> {b.bankName}</p>
-                          <p className="text-slate-700 font-mono"><strong>Account Number:</strong> {b.accountNumber}</p>
-                          <p className="text-slate-700 font-mono"><strong>IFSC Code:</strong> {b.ifsc}</p>
-                        </div>
-                        {b.upiId && (
-                          <p className="text-[#1E40AF] font-mono pt-1">
-                            <strong>UPI ID:</strong> {b.upiId} {b.upiProvider ? `(${b.upiProvider})` : ''}
-                          </p>
-                        )}
-                        {b.userQrBase64 && (
-                          <div className="pt-2 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDetailsUser(null);
-                                setQrModal({ user: detailsUser, bank: b });
-                              }}
-                              className="min-h-[32px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#1E40AF] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <QrCode className="w-3.5 h-3.5" />
-                              View UPI QR Code
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()
-                ) : (
-                  <p className="text-slate-400 text-xs italic">No bank account or UPI ID linked yet.</p>
-                )}
               </div>
             </div>
 

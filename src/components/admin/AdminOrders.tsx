@@ -7,43 +7,156 @@ import {
   Loader2,
   X,
   QrCode,
+  Copy,
+  Eye,
+  CreditCard,
+  Building2,
 } from 'lucide-react';
-import type { BankAccount, OrderRecord, OrderStatus, OrderType } from '../../types/ipay';
+import type {
+  BankAccount,
+  OrderRecord,
+  OrderStatus,
+  OrderType,
+  PaymentMethodBank,
+  PaymentMethodUpi,
+  UserPaymentMethods,
+} from '../../types/ipay';
 import { approveOrder, rejectOrder } from '../../lib/database';
-import { formatDateTime, formatINR } from '../../lib/utils';
+import { copyText, formatDateTime, formatINR, isValidSafeImageUrl } from '../../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from '../StatusBadge';
 import { useToast } from '../Toast';
 
 interface AdminOrdersProps {
   orders: OrderRecord[];
   bankAccounts: Record<string, BankAccount>;
+  paymentMethodsMap?: Record<string, UserPaymentMethods>;
   onUpdated: () => Promise<void>;
 }
 
-export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: AdminOrdersProps) {
+function resolveUserMethods(
+  uid: string,
+  paymentMethodsMap: Record<string, UserPaymentMethods>,
+  bankAccounts: Record<string, BankAccount>
+): UserPaymentMethods {
+  const cached = paymentMethodsMap[uid];
+  const legacy = bankAccounts[uid];
+
+  const upiMap = new Map<string, PaymentMethodUpi>();
+  const pushUpi = (item: PaymentMethodUpi) => {
+    const key = (item.upiId || '').trim().toLowerCase();
+    if (!key) return;
+    const prev = upiMap.get(key);
+    if (!prev) {
+      upiMap.set(key, item);
+    } else if (!prev.qrBase64 && item.qrBase64) {
+      upiMap.set(key, { ...prev, qrBase64: item.qrBase64 });
+    }
+  };
+
+  if (cached?.upi) cached.upi.forEach(pushUpi);
+  if (legacy) {
+    if (Array.isArray(legacy.upiAccounts) && legacy.upiAccounts.length > 0) {
+      legacy.upiAccounts.forEach((item) => {
+        if (!item?.upiId) return;
+        pushUpi({
+          id: item.id || item.upiId,
+          type: 'upi',
+          upiApp: item.upiProvider || 'upi',
+          holderName: item.holderName || legacy.accountHolder || '',
+          upiId: item.upiId,
+          qrBase64: item.userQrBase64 || '',
+          isAvailable: item.enabled !== false,
+          createdAt: Number(item.createdAt || 0),
+        });
+      });
+    } else if (legacy.upiId) {
+      pushUpi({
+        id: legacy.upiId,
+        type: 'upi',
+        upiApp: legacy.upiProvider || 'upi',
+        holderName: legacy.accountHolder || '',
+        upiId: legacy.upiId,
+        qrBase64: legacy.userQrBase64 || '',
+        isAvailable: true,
+        createdAt: 0,
+      });
+    }
+  }
+
+  const bankMap = new Map<string, PaymentMethodBank>();
+  const pushBank = (item: PaymentMethodBank) => {
+    const key = (item.accountNumber || '').trim();
+    if (!key) return;
+    if (!bankMap.has(key)) bankMap.set(key, item);
+  };
+
+  if (cached?.bank) cached.bank.forEach(pushBank);
+  if (legacy && legacy.accountNumber) {
+    pushBank({
+      id: legacy.accountNumber,
+      type: 'bank',
+      accountHolder: legacy.accountHolder || '',
+      bankName: legacy.bankName || '',
+      accountNumber: legacy.accountNumber,
+      ifsc: legacy.ifsc || '',
+      isAvailable: true,
+      createdAt: 0,
+    });
+  }
+
+  return {
+    upi: Array.from(upiMap.values()),
+    bank: Array.from(bankMap.values()),
+  };
+}
+
+export function AdminOrders({
+  orders = [],
+  bankAccounts = {},
+  paymentMethodsMap = {},
+  onUpdated,
+}: AdminOrdersProps) {
   const { showToast } = useToast();
   const safeOrders = Array.isArray(orders) ? orders : [];
   const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
+  const safePaymentMethods =
+    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
   const [search, setSearch] = useState('');
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [proofOrder, setProofOrder] = useState<OrderRecord | null>(null);
-  const [userQrOrder, setUserQrOrder] = useState<{
+  const [inspectOrder, setInspectOrder] = useState<OrderRecord | null>(null);
+  const [userQrModal, setUserQrModal] = useState<{
     order: OrderRecord;
-    bank: BankAccount;
+    upiId: string;
+    holderName?: string;
+    qrUrl: string;
+    bankSummary?: string;
   } | null>(null);
+
+  const handleCopy = async (value: string, label: string) => {
+    if (!value) return;
+    const ok = await copyText(value);
+    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
+  };
 
   const q = search.trim().toLowerCase();
   const filtered = safeOrders.filter((order) => {
     if (statusFilter !== 'all' && order.status !== statusFilter) return false;
     if (typeFilter !== 'all' && order.type !== typeFilter) return false;
     if (!q) return true;
+    const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
+    const linkedUpiMatch = methods.upi.some((u) => (u.upiId || '').toLowerCase().includes(q));
     return (
       (order.orderId || '').toLowerCase().includes(q) ||
       (order.userName || '').toLowerCase().includes(q) ||
       (order.userMobile || '').includes(q) ||
-      (order.utrNumber || '').toLowerCase().includes(q)
+      (order.utrNumber || '').toLowerCase().includes(q) ||
+      (order.payerUpiId || '').toLowerCase().includes(q) ||
+      (order.payoutDetails || '').toLowerCase().includes(q) ||
+      linkedUpiMatch
     );
   });
 
@@ -77,7 +190,7 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
     try {
       await rejectOrder(order.orderId);
       const refundedSeller =
-        (order.type === 'SELL' && order.isEscrowHeld) ||
+        ((order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld) ||
         (order.type === 'BUY' && Boolean(order.sellerOrderId));
       showToast(
         refundedSeller
@@ -93,12 +206,16 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
     }
   };
 
+  const inspectMethods = inspectOrder
+    ? resolveUserMethods(inspectOrder.uid, safePaymentMethods, safeBankAccounts)
+    : { upi: [], bank: [] };
+
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-xl font-bold text-[#0F172A]">Live Orders Management</h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Verify UTR payment screenshots, approve deposits, and settle withdrawal requests
+          Verify UTR payment screenshots, inspect user UPI/bank details, and settle withdrawal requests
         </p>
       </div>
 
@@ -134,18 +251,18 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
           </div>
 
           <div className="inline-flex p-1 bg-slate-100 rounded-xl">
-            {(['all', 'BUY', 'SELL'] as const).map((tp) => (
+            {(['all', 'BUY', 'SELL', 'sell_inr'] as const).map((tp) => (
               <button
                 key={tp}
                 type="button"
                 onClick={() => setTypeFilter(tp)}
-                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   typeFilter === tp
                     ? 'bg-white text-[#0F172A] shadow-xs'
                     : 'text-slate-600 hover:text-[#0F172A]'
                 }`}
               >
-                {tp === 'all' ? 'All Types' : tp}
+                {tp === 'all' ? 'All Types' : tp === 'sell_inr' ? 'SELL INR' : tp}
               </button>
             ))}
           </div>
@@ -157,7 +274,7 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, mobile, UTR, ID..."
+            placeholder="Search name, mobile, UTR, UPI, ID..."
             className="w-full min-h-[40px] pl-9 pr-4 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
           />
         </div>
@@ -180,7 +297,7 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                   <th className="py-3.5 px-4 text-right">Amount</th>
                   <th className="py-3.5 px-4 text-right">Commission</th>
                   <th className="py-3.5 px-4 text-right">Payout</th>
-                  <th className="py-3.5 px-4">UTR &amp; Proof</th>
+                  <th className="py-3.5 px-4">UTR / Payout &amp; Linked UPI</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-4 text-right">Actions</th>
                 </tr>
@@ -188,8 +305,15 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((order) => {
                   const busy = processingId === order.orderId;
+                  const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
+                  const primaryUpi = order.payerUpiId || methods.upi[0]?.upiId || '';
+                  const primaryBank = methods.bank[0];
+                  const primaryQrUpi = methods.upi.find(
+                    (u) => u.qrBase64 && isValidSafeImageUrl(u.qrBase64)
+                  );
+
                   return (
-                    <tr key={order.orderId} className="hover:bg-slate-50/70">
+                    <tr key={order.orderId} className="hover:bg-slate-50/70 align-top">
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <p className="font-mono text-xs font-semibold text-[#0F172A]">
                           {order.orderId}
@@ -210,14 +334,14 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                               : 'bg-slate-100 text-[#0F172A]'
                           }`}
                         >
-                          {order.type}
+                          {order.type === 'sell_inr' ? 'SELL INR' : order.type}
                         </span>
                         {order.sellerOrderId && (
                           <p className="text-[10px] font-semibold text-[#1E40AF] mt-1">
                             P2P Match
                           </p>
                         )}
-                        {order.type === 'SELL' && order.isEscrowHeld && (
+                        {(order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld && (
                           <p className="text-[10px] font-semibold text-slate-500 mt-1">
                             Direct Payout
                           </p>
@@ -238,52 +362,109 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                       <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
                         {formatINR(order.totalPayout)}
                       </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
+                      <td className="py-3.5 px-4 min-w-[240px]">
                         {order.type === 'BUY' ? (
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs text-slate-700">
-                              {order.utrNumber || '—'}
-                            </span>
-                            {order.proofImageBase64 && (
-                              <button
-                                type="button"
-                                onClick={() => setProofOrder(order)}
-                                className="min-h-[32px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <ImageIcon className="w-3.5 h-3.5 text-[#1E40AF]" />
-                                Proof
-                              </button>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono text-xs text-slate-700">
+                                UTR: {order.utrNumber || '—'}
+                              </span>
+                              {order.utrNumber && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(order.utrNumber, 'UTR')}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy
+                                </button>
+                              )}
+                              {order.proofImageBase64 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setProofOrder(order)}
+                                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ImageIcon className="w-3.5 h-3.5 text-[#1E40AF]" />
+                                  Proof
+                                </button>
+                              )}
+                            </div>
+                            {primaryUpi && (
+                              <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                                <span className="text-slate-500">User UPI:</span>
+                                <span className="font-mono font-semibold text-[#1E40AF]">
+                                  {primaryUpi}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(primaryUpi, 'UPI ID')}
+                                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy
+                                </button>
+                              </div>
                             )}
                           </div>
                         ) : (
-                          (() => {
-                            const userBank = safeBankAccounts[order.uid];
-                            if (!userBank) {
-                              return <span className="text-xs text-slate-400">No bank linked</span>;
-                            }
-                            return (
-                              <div className="flex items-center gap-2">
-                                <div className="text-xs">
-                                  <p className="font-mono text-[#0F172A]">
-                                    {userBank.upiId || userBank.accountNumber}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">
-                                    {userBank.bankName} · {userBank.ifsc}
-                                  </p>
-                                </div>
-                                {userBank.userQrBase64 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setUserQrOrder({ order, bank: userBank })}
-                                    className="min-h-[32px] px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-                                  >
-                                    <QrCode className="w-3.5 h-3.5" />
-                                    View QR
-                                  </button>
+                          <div className="space-y-1.5 text-xs">
+                            {order.payoutDetails && (
+                              <p className="text-[11px] font-semibold text-[#0F172A]">
+                                {order.payoutDetails}
+                              </p>
+                            )}
+                            {primaryUpi ? (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-semibold text-[#1E40AF]">
+                                  {primaryUpi}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopy(primaryUpi, 'UPI ID')}
+                                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy
+                                </button>
+                                {methods.upi.length > 1 && (
+                                  <span className="text-[10px] text-slate-500">
+                                    +{methods.upi.length - 1} more
+                                  </span>
                                 )}
                               </div>
-                            );
-                          })()
+                            ) : (
+                              <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+                                No UPI Linked
+                              </span>
+                            )}
+                            {primaryBank && (
+                              <p className="text-[11px] text-slate-500 font-mono">
+                                {primaryBank.bankName} · A/C {primaryBank.accountNumber} ·{' '}
+                                {primaryBank.ifsc}
+                              </p>
+                            )}
+                            {primaryQrUpi && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setUserQrModal({
+                                    order,
+                                    upiId: primaryQrUpi.upiId,
+                                    holderName: primaryQrUpi.holderName,
+                                    qrUrl: primaryQrUpi.qrBase64 || '',
+                                    bankSummary: primaryBank
+                                      ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                                      : undefined,
+                                  })
+                                }
+                                className="min-h-[28px] px-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <QrCode className="w-3 h-3" />
+                                View QR
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
@@ -293,44 +474,58 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {isActionableStatus(order.status) ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={busy || processingId !== null}
-                              onClick={() => handleApprove(order)}
-                              className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              {busy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              )}
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy || processingId !== null}
-                              onClick={() => handleReject(order)}
-                              className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              Reject
-                            </button>
-                          </div>
-                        ) : order.status === 'under_appeal' ? (
-                          <span className="text-xs text-rose-600 font-semibold">
-                            Resolve in Appeals
-                          </span>
-                        ) : order.status === 'expired' ? (
-                          <span className="text-xs text-rose-600 font-medium">Awaiting Proof</span>
-                        ) : order.status === 'approved' || order.status === 'completed' ? (
-                          <span className="text-xs font-semibold text-emerald-700">Approved</span>
-                        ) : order.status === 'rejected' ? (
-                          <span className="text-xs font-semibold text-red-600">Rejected</span>
-                        ) : (
-                          <span className="text-xs text-slate-400">Processed</span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setInspectOrder(order)}
+                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            title="Inspect order & linked UPIs"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Inspect
+                          </button>
+
+                          {isActionableStatus(order.status) ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy || processingId !== null}
+                                onClick={() => handleApprove(order)}
+                                className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {busy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                )}
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || processingId !== null}
+                                onClick={() => handleReject(order)}
+                                className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                Reject
+                              </button>
+                            </>
+                          ) : order.status === 'under_appeal' ? (
+                            <span className="text-xs text-rose-600 font-semibold">
+                              Resolve in Appeals
+                            </span>
+                          ) : order.status === 'expired' ? (
+                            <span className="text-xs text-rose-600 font-medium">
+                              Awaiting Proof
+                            </span>
+                          ) : order.status === 'approved' || order.status === 'completed' ? (
+                            <span className="text-xs font-semibold text-emerald-700">Approved</span>
+                          ) : order.status === 'rejected' ? (
+                            <span className="text-xs font-semibold text-red-600">Rejected</span>
+                          ) : (
+                            <span className="text-xs text-slate-400">Processed</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -340,6 +535,261 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
           </div>
         )}
       </div>
+
+      {/* Inspect Order + User Linked UPI & Bank Modal */}
+      {inspectOrder && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#F8FAFC] shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  Order &amp; Payout Inspection
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                  {inspectOrder.orderId} · {inspectOrder.userName} ({inspectOrder.userMobile})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectOrder(null)}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                aria-label="Close inspect modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Summary */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div>
+                  <p className="text-slate-500 text-[11px]">Type</p>
+                  <p className="font-bold text-[#0F172A] mt-0.5">
+                    {inspectOrder.type === 'sell_inr' ? 'SELL INR' : inspectOrder.type}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500 text-[11px]">Amount</p>
+                  <p className="font-bold font-mono text-[#0F172A] mt-0.5">
+                    {formatINR(inspectOrder.amount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500 text-[11px]">Total Payout</p>
+                  <p className="font-bold font-mono text-[#10B981] mt-0.5">
+                    {formatINR(inspectOrder.totalPayout)}
+                  </p>
+                </div>
+                {inspectOrder.utrNumber && (
+                  <div className="col-span-2 sm:col-span-3 flex items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                    <span className="font-mono text-[#0F172A]">
+                      <strong>UTR / Ref:</strong> {inspectOrder.utrNumber}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(inspectOrder.utrNumber, 'UTR')}
+                      className="px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy UTR
+                    </button>
+                  </div>
+                )}
+                {(inspectOrder.payerUpiId || inspectOrder.payoutDetails) && (
+                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 space-y-1">
+                    <p className="text-slate-500 text-[11px]">Order Selected Payout</p>
+                    {inspectOrder.payoutDetails && (
+                      <p className="font-semibold text-[#0F172A]">{inspectOrder.payoutDetails}</p>
+                    )}
+                    {inspectOrder.payerUpiId && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[#1E40AF]">
+                          {inspectOrder.payerUpiId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(inspectOrder.payerUpiId || '', 'Selected UPI ID')
+                          }
+                          className="px-2 py-1 rounded bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Copy UPI
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* User's Linked / Saved UPIs */}
+              <div className="rounded-xl bg-blue-50/50 border border-blue-200 p-4 space-y-2.5">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#1E40AF]" />
+                  User Linked / Saved UPI ({inspectMethods.upi.length})
+                </p>
+
+                {inspectMethods.upi.length === 0 ? (
+                  <p className="text-slate-500 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    No UPI Linked
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {inspectMethods.upi.map((upiItem) => (
+                      <div
+                        key={upiItem.id || upiItem.upiId}
+                        className="rounded-xl bg-white border border-blue-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono font-bold text-[#1E40AF] break-all">
+                              {upiItem.upiId}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1E40AF] text-[10px] font-bold uppercase">
+                              {upiItem.upiApp || 'UPI'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            Holder: {upiItem.holderName || inspectOrder.userName}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(upiItem.upiId, 'UPI ID')}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            Copy UPI
+                          </button>
+                          {upiItem.qrBase64 && isValidSafeImageUrl(upiItem.qrBase64) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setUserQrModal({
+                                  order: inspectOrder,
+                                  upiId: upiItem.upiId,
+                                  holderName: upiItem.holderName,
+                                  qrUrl: upiItem.qrBase64 || '',
+                                })
+                              }
+                              className="min-h-[32px] px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <QrCode className="w-3 h-3" />
+                              QR
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* User's Saved Bank Accounts */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-slate-600" />
+                  Saved Bank Accounts ({inspectMethods.bank.length})
+                </p>
+                {inspectMethods.bank.length === 0 ? (
+                  <p className="text-slate-400 italic">No bank account linked.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {inspectMethods.bank.map((b) => (
+                      <div
+                        key={b.id || b.accountNumber}
+                        className="rounded-xl bg-white border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                      >
+                        <p className="text-slate-700">
+                          <strong>Holder:</strong> {b.accountHolder}
+                        </p>
+                        <p className="text-slate-700">
+                          <strong>Bank:</strong> {b.bankName}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 font-mono text-slate-700">
+                          <span>A/C: {b.accountNumber}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(b.accountNumber, 'Account Number')}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                            Copy
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 font-mono text-slate-700">
+                          <span>IFSC: {b.ifsc}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(b.ifsc, 'IFSC')}
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Copy className="w-2.5 h-2.5" />
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {inspectOrder.proofImageBase64 && (
+                <div className="space-y-2">
+                  <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
+                    Submitted Proof Screenshot
+                  </p>
+                  <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+                    <img
+                      src={inspectOrder.proofImageBase64}
+                      alt={`Proof for ${inspectOrder.orderId}`}
+                      className="max-h-[45vh] w-auto object-contain rounded-lg"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white shrink-0">
+              {isActionableStatus(inspectOrder.status) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={processingId !== null}
+                    onClick={async () => {
+                      await handleReject(inspectOrder);
+                      setInspectOrder(null);
+                    }}
+                    className="min-h-[38px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 text-red-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Reject Order
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingId !== null}
+                    onClick={async () => {
+                      await handleApprove(inspectOrder);
+                      setInspectOrder(null);
+                    }}
+                    className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Approve Order
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setInspectOrder(null)}
+                className="min-h-[38px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Payment Screenshot Modal */}
       {proofOrder && (
@@ -408,24 +858,33 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
       )}
 
       {/* User Payout QR Modal for SELL / Withdraw Orders */}
-      {userQrOrder && (
+      {userQrModal && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#0F172A]">Verify User Payout QR</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {userQrOrder.order.userName} ·{' '}
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap text-xs text-slate-500">
+                  <span>{userQrModal.order.userName} ·</span>
                   <span className="font-mono font-semibold text-[#1E40AF]">
-                    {userQrOrder.bank.upiId || 'No UPI ID'}
-                  </span>{' '}
-                  · {formatINR(userQrOrder.order.amount)}
-                </p>
+                    {userQrModal.upiId || 'No UPI ID'}
+                  </span>
+                  {userQrModal.upiId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(userQrModal.upiId, 'UPI ID')}
+                      className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                      Copy
+                    </button>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
-                onClick={() => setUserQrOrder(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                onClick={() => setUserQrModal(null)}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
                 aria-label="Close user QR modal"
               >
                 <X className="w-4 h-4" />
@@ -433,21 +892,23 @@ export function AdminOrders({ orders = [], bankAccounts = {}, onUpdated }: Admin
             </div>
 
             <div className="p-4 bg-[#F8FAFC] space-y-3">
-              <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs space-y-1">
-                <p className="font-semibold text-[#0F172A]">
-                  Bank Holder: {userQrOrder.bank.accountHolder}
-                </p>
-                <p className="text-slate-600">
-                  {userQrOrder.bank.bankName} · A/C{' '}
-                  <span className="font-mono">{userQrOrder.bank.accountNumber}</span> ·{' '}
-                  <span className="font-mono">{userQrOrder.bank.ifsc}</span>
-                </p>
-              </div>
+              {(userQrModal.holderName || userQrModal.bankSummary) && (
+                <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs space-y-1">
+                  {userQrModal.holderName && (
+                    <p className="font-semibold text-[#0F172A]">
+                      Holder: {userQrModal.holderName}
+                    </p>
+                  )}
+                  {userQrModal.bankSummary && (
+                    <p className="text-slate-600 font-mono text-[11px]">{userQrModal.bankSummary}</p>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center justify-center">
                 <img
-                  src={userQrOrder.bank.userQrBase64}
-                  alt={`Payout QR for ${userQrOrder.order.userName}`}
+                  src={userQrModal.qrUrl}
+                  alt={`Payout QR for ${userQrModal.order.userName}`}
                   className="max-h-[55vh] w-auto object-contain rounded-xl border border-slate-200 bg-white p-2"
                 />
               </div>

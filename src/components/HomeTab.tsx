@@ -84,21 +84,26 @@ export function HomeTab({
 
   const todayReceivedOrders = safeOrders.filter(
     (o) =>
-      o.type === 'BUY' &&
+      (o.type === 'BUY' || o.type === 'SELL' || o.type === 'sell_inr') &&
       (o.status === 'approved' || o.status === 'completed') &&
-      isToday(o.createdAt)
+      isToday(o.approvedAt || o.createdAt)
   );
   const todayReceivedAmount = todayReceivedOrders.reduce(
     (sum, o) => sum + Number(o.totalPayout || o.amount || 0),
     0
   );
 
+  const activeOrdersCount = safeOrders.filter(
+    (o) => ['pending', 'locked', 'pending_payment', 'payment_submitted', 'under_appeal'].includes(o.status)
+  ).length;
+
   const inTransactionCount =
     (activeClaim ? 1 : 0) +
     safeSellerOrders.length +
     safeBuyerSubmittedOrders.length +
     safeOwnActiveMarketOrders.length +
-    pinnedPendingBuyCount;
+    pinnedPendingBuyCount +
+    activeOrdersCount;
 
   const sellerPendingRelease = safeSellerOrders.filter((o) => o.status === 'payment_submitted');
 
@@ -332,38 +337,44 @@ export function HomeTab({
       </section>
 
       {/* Live Recent Activity Feed */}
-      {(transactions.length > 0 || notifications.length > 0) && (
-        <section className="glass-card rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F3E5AB]">
-              Recent Activity
-            </p>
-            <span className="text-[10px] text-slate-400 font-semibold">Live Sync</span>
-          </div>
+      {(() => {
+        const safeTransactions = Array.isArray(transactions) ? transactions : [];
+        const financialTransactions = safeTransactions.filter(
+          (tx) => !['user_login', 'upi_added', 'upi_removed', 'bank_added', 'bank_removed', 'referral_joined'].includes(tx.type)
+        );
+        if (financialTransactions.length === 0 && notifications.length === 0) return null;
+        return (
+          <section className="glass-card rounded-2xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F3E5AB]">
+                Recent Activity
+              </p>
+              <span className="text-[10px] text-slate-400 font-semibold">Live Sync</span>
+            </div>
 
-          <div className="space-y-2">
-            {(transactions.length > 0
-              ? transactions.slice(0, 5).map((tx) => ({
-                  id: tx.id,
-                  label: tx.message || tx.title,
-                  status:
-                    tx.status ||
-                    (tx.type === 'order_rejected' || tx.type === 'admin_debit'
-                      ? 'rejected'
-                      : tx.amount > 0
-                        ? 'approved'
-                        : 'info'),
-                  amount: Number(tx.amount || 0),
-                  createdAt: Number(tx.createdAt || 0),
-                }))
-              : notifications.slice(0, 5).map((n) => ({
-                  id: n.id,
-                  label: n.message || n.title,
-                  status: n.status,
-                  amount: n.status === 'approved' ? Number(n.amount || 0) : 0,
-                  createdAt: Number(n.createdAt || 0),
-                }))
-            ).map((entry) => {
+            <div className="space-y-2">
+              {(financialTransactions.length > 0
+                ? financialTransactions.slice(0, 5).map((tx) => ({
+                    id: tx.id,
+                    label: tx.message || tx.title,
+                    status:
+                      tx.status ||
+                      (tx.type === 'order_rejected' || tx.type === 'admin_debit'
+                        ? 'rejected'
+                        : tx.amount > 0
+                          ? 'approved'
+                          : 'info'),
+                    amount: Number(tx.amount || 0),
+                    createdAt: Number(tx.createdAt || 0),
+                  }))
+                : notifications.slice(0, 5).map((n) => ({
+                    id: n.id,
+                    label: n.message || n.title,
+                    status: n.status,
+                    amount: n.status === 'approved' ? Number(n.amount || 0) : 0,
+                    createdAt: Number(n.createdAt || 0),
+                  }))
+              ).map((entry) => {
               const isRejected = entry.status === 'rejected';
               const isPositive = entry.amount > 0 && !isRejected;
               return (
@@ -413,7 +424,8 @@ export function HomeTab({
             })}
           </div>
         </section>
-      )}
+      );
+      })()}
 
       {/* Tutorial Card */}
       <button

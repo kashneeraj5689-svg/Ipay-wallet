@@ -21,6 +21,7 @@ import type {
   OrderRecord,
   UsdtDepositConfig,
   UsdtOrder,
+  UserPaymentMethods,
   UserRecord,
   UserRole,
 } from '../../types/ipay';
@@ -32,6 +33,7 @@ import {
   getAllBankAccounts,
   getAllMarketOrders,
   getAllOrders,
+  getAllPaymentMethods,
   getAllUsdtOrders,
   getAllUsers,
   getSettings,
@@ -68,6 +70,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const [marketOrders, setMarketOrders] = useState<MarketOrder[]>([]);
   const [appeals, setAppeals] = useState<AppealRecord[]>([]);
   const [bankAccounts, setBankAccounts] = useState<Record<string, BankAccount>>({});
+  const [paymentMethodsMap, setPaymentMethodsMap] = useState<Record<string, UserPaymentMethods>>({});
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [usdtConfig, setUsdtConfig] = useState<UsdtDepositConfig>(DEFAULT_USDT_DEPOSIT_CONFIG);
 
@@ -82,6 +85,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       allMarketOrders,
       allAppeals,
       allBanks,
+      allPaymentMethods,
       currentSettings,
       currentUsdtConfig,
     ] = await Promise.all([
@@ -91,6 +95,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       getAllMarketOrders(),
       getAllAppeals(),
       getAllBankAccounts(),
+      getAllPaymentMethods(),
       getSettings(),
       getUsdtDepositConfig(),
     ]);
@@ -101,6 +106,9 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     setMarketOrders(Array.isArray(allMarketOrders) ? allMarketOrders : []);
     setAppeals(Array.isArray(allAppeals) ? allAppeals : []);
     setBankAccounts(allBanks && typeof allBanks === 'object' ? allBanks : {});
+    setPaymentMethodsMap(
+      allPaymentMethods && typeof allPaymentMethods === 'object' ? allPaymentMethods : {}
+    );
     setSettings(currentSettings || DEFAULT_SETTINGS);
     setUsdtConfig(currentUsdtConfig || DEFAULT_USDT_DEPOSIT_CONFIG);
   }, []);
@@ -382,6 +390,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
                 <AdminOrders
                   orders={orders}
                   bankAccounts={bankAccounts}
+                  paymentMethodsMap={paymentMethodsMap}
                   onUpdated={() => fetchAdminData(true)}
                 />
               )}
@@ -397,6 +406,8 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
               {activeTab === 'market' && (
                 <AdminMarketOrders
                   marketOrders={marketOrders}
+                  bankAccounts={bankAccounts}
+                  paymentMethodsMap={paymentMethodsMap}
                   settings={settings}
                   onUpdated={() => fetchAdminData(true)}
                 />
@@ -410,6 +421,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
                 <AdminUsers
                   users={users}
                   bankAccounts={bankAccounts}
+                  paymentMethodsMap={paymentMethodsMap}
                   onUpdated={() => fetchAdminData(true)}
                 />
               )}
