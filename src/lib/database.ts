@@ -2808,6 +2808,8 @@ export async function createSellInrOrder(input: {
     commissionRate: 0,
     commissionAmount: 0,
     totalPayout: amount,
+    utrNumber: '',
+    proofImageBase64: '',
     payerUpiId: input.payerUpiId || '',
     payoutMethod: input.payoutMethod,
     payoutDetails: input.payoutDetails,

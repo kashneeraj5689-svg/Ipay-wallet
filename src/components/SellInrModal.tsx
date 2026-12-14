@@ -18,8 +18,8 @@ import {
 import type {
   BankAccount,
   OrderRecord,
-  PaymentBankAccount,
-  PaymentUpiAccount,
+  PaymentMethodBank,
+  PaymentMethodUpi,
   UserPaymentMethods,
   UserRecord,
 } from '../types/ipay';
@@ -82,7 +82,7 @@ export function SellInrModal({
   // Compile all available payout options from paymentMethods and legacy bankAccount
   const options: PayoutOption[] = [];
 
-  const upiList: PaymentUpiAccount[] = Array.isArray(paymentMethods?.upi)
+  const upiList: PaymentMethodUpi[] = Array.isArray(paymentMethods?.upi)
     ? paymentMethods.upi
     : [];
   for (const u of upiList) {
@@ -91,14 +91,14 @@ export function SellInrModal({
         id: `upi-${u.id || u.upiId}`,
         kind: 'upi',
         label: u.upiId,
-        sublabel: u.provider ? `${u.provider.toUpperCase()} UPI` : 'UPI ID',
+        sublabel: u.upiApp ? `${String(u.upiApp).toUpperCase()} UPI` : 'UPI ID',
         rawUpi: u.upiId,
-        provider: u.provider,
+        provider: String(u.upiApp || ''),
       });
     }
   }
 
-  const bankList: PaymentBankAccount[] = Array.isArray(paymentMethods?.bank)
+  const bankList: PaymentMethodBank[] = Array.isArray(paymentMethods?.bank)
     ? paymentMethods.bank
     : [];
   for (const b of bankList) {
@@ -107,11 +107,11 @@ export function SellInrModal({
         id: `bank-${b.id || b.accountNumber}`,
         kind: 'bank',
         label: `${b.bankName || 'Bank'} A/C ••••${b.accountNumber.slice(-4)}`,
-        sublabel: `IFSC: ${b.ifscCode} · ${b.accountHolderName}`,
+        sublabel: `IFSC: ${b.ifsc} · ${b.accountHolder}`,
         accountNumber: b.accountNumber,
         bankName: b.bankName,
-        ifsc: b.ifscCode,
-        holder: b.accountHolderName,
+        ifsc: b.ifsc,
+        holder: b.accountHolder,
       });
     }
   }
