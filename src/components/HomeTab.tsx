@@ -45,6 +45,7 @@ interface HomeTabProps {
   onGoToUpiReceive: () => void;
   onGoToTeam: () => void;
   onResumeActiveClaim: () => void;
+  onOpenVerifyRelease?: (marketOrder: MarketOrder) => void;
 }
 
 export function HomeTab({
@@ -66,6 +67,7 @@ export function HomeTab({
   onGoToUpiReceive,
   onGoToTeam,
   onResumeActiveClaim,
+  onOpenVerifyRelease,
 }: HomeTabProps) {
   const [bannerIndex, setBannerIndex] = useState(0);
   const [coinImgFailed, setCoinImgFailed] = useState(false);
@@ -226,12 +228,16 @@ export function HomeTab({
               </span>
             </div>
             <p className="text-xs text-slate-300 mt-0.5">
-              Inspect UTR &amp; release funds in UPI tab
+              Inspect buyer UTR &amp; screenshot to release funds
             </p>
           </div>
           <button
             type="button"
-            onClick={onGoToUpiSend}
+            onClick={() =>
+              onOpenVerifyRelease
+                ? onOpenVerifyRelease(sellerPendingRelease[0])
+                : onGoToUpiSend()
+            }
             className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0B0D10] text-xs font-extrabold shrink-0 cursor-pointer whitespace-nowrap transition-colors"
           >
             Release

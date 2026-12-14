@@ -10,6 +10,7 @@ interface OrderDetailModalProps {
   canCancelActiveSell?: boolean;
   onClose: () => void;
   onSubmitLateProof?: (order: OrderRecord) => void;
+  onOpenVerifyRelease?: (order: OrderRecord) => void;
   onReleaseEscrow?: (order: OrderRecord) => void;
   onOpenAppeal?: (order: OrderRecord) => void;
   onCancelSellOrder?: (order: OrderRecord) => void;
@@ -22,16 +23,18 @@ export function OrderDetailModal({
   canCancelActiveSell,
   onClose,
   onSubmitLateProof,
+  onOpenVerifyRelease,
   onReleaseEscrow,
   onOpenAppeal,
   onCancelSellOrder,
 }: OrderDetailModalProps) {
   const screenshot = order.paymentScreenshot || order.proofImageBase64;
+  const isSellType = order.type === 'SELL' || order.type === 'sell_inr';
   const canSellerRelease =
-    order.type === 'SELL' &&
+    isSellType &&
     order.status === 'payment_submitted' &&
     Boolean(order.marketOrderId) &&
-    Boolean(onReleaseEscrow);
+    Boolean(onOpenVerifyRelease || onReleaseEscrow);
   const canFileAppeal =
     order.status === 'payment_submitted' &&
     Boolean(order.marketOrderId) &&
@@ -160,6 +163,14 @@ export function OrderDetailModal({
                     <span className="font-semibold text-white">{order.buyerName}</span>
                   </div>
                 )}
+                {order.payoutDetails && (
+                  <div className="py-3 flex items-center justify-between gap-3">
+                    <span className="text-slate-400 shrink-0">Payout Account</span>
+                    <span className="font-mono text-xs font-semibold text-white text-right truncate">
+                      {order.payoutDetails}
+                    </span>
+                  </div>
+                )}
                 {order.utrNumber && (
                   <div className="py-3 flex items-center justify-between">
                     <span className="text-slate-400">Buyer UTR Received</span>
@@ -225,11 +236,13 @@ export function OrderDetailModal({
                 <button
                   type="button"
                   disabled={releasing}
-                  onClick={() => onReleaseEscrow?.(order)}
+                  onClick={() =>
+                    onOpenVerifyRelease ? onOpenVerifyRelease(order) : onReleaseEscrow?.(order)
+                  }
                   className="w-full min-h-[46px] rounded-full gold-btn disabled:opacity-60 text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  {releasing ? 'Releasing Balance...' : 'Confirm & Release Balance'}
+                  {releasing ? 'Releasing Balance...' : 'Verify & Release'}
                 </button>
               )}
               {canFileAppeal && (

@@ -74,6 +74,8 @@ import { ClaimMarketOrderModal } from './ClaimMarketOrderModal';
 import { LateProofModal } from './LateProofModal';
 import { AppealModal, type AppealTarget } from './AppealModal';
 import { SellInrModal } from './SellInrModal';
+import { VerifyReleaseModal, type VerifyReleaseTarget } from './VerifyReleaseModal';
+import type { OrderFilterOption } from './OrdersTab';
 import { useToast } from './Toast';
 
 const SESSION_UID_KEY = 'ipay_user_uid_v1';
@@ -138,9 +140,14 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     view: MeSubView;
     nonce: number;
   } | null>(null);
+  const [ordersFilterRequest, setOrdersFilterRequest] = useState<{
+    filter: OrderFilterOption;
+    nonce: number;
+  } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+  const [verifyReleaseTarget, setVerifyReleaseTarget] = useState<VerifyReleaseTarget | null>(null);
   const [lateProofOrder, setLateProofOrder] = useState<OrderRecord | null>(null);
   const [appealTarget, setAppealTarget] = useState<AppealTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; subtitle?: string } | null>(null);
@@ -597,12 +604,45 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       });
       showToast('Instant Settlement complete! Buyer balance credited and order marked completed.', 'success');
       setSelectedOrder(null);
+      setVerifyReleaseTarget(null);
       await loadUserContext(user.uid, true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not release balance.', 'error');
     } finally {
       setReleasingOrderId(null);
     }
+  };
+
+  const handleOpenVerifyReleaseFromMarketOrder = (item: MarketOrder) => {
+    setSelectedOrder(null);
+    setVerifyReleaseTarget({
+      marketOrderId: item.id,
+      orderId: item.sellerOrderId || item.id,
+      amount: item.amount,
+      buyerName: item.claimedByName,
+      utrNumber: item.utrNumber,
+      screenshotUrl: item.paymentScreenshot || item.proofImageBase64,
+      paymentSubmittedAt: item.paymentSubmittedAt,
+    });
+  };
+
+  const handleOpenVerifyReleaseFromOrderRecord = (order: OrderRecord) => {
+    if (!order.marketOrderId) return;
+    const matchedMarket = sellerOrders.find((m) => m.id === order.marketOrderId);
+    setSelectedOrder(null);
+    setVerifyReleaseTarget({
+      marketOrderId: order.marketOrderId,
+      orderId: order.orderId,
+      amount: order.amount,
+      buyerName: order.buyerName || matchedMarket?.claimedByName,
+      utrNumber: order.utrNumber || matchedMarket?.utrNumber,
+      screenshotUrl:
+        order.paymentScreenshot ||
+        order.proofImageBase64 ||
+        matchedMarket?.paymentScreenshot ||
+        matchedMarket?.proofImageBase64,
+      paymentSubmittedAt: order.paymentSubmittedAt || matchedMarket?.paymentSubmittedAt,
+    });
   };
 
   const handleOpenAppealFromMarketOrder = (item: MarketOrder) => {
@@ -621,7 +661,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
 
   const handleOpenAppealFromOrderRecord = (order: OrderRecord) => {
     if (!order.marketOrderId) return;
-    const isSeller = order.type === 'SELL';
+    const isSeller = order.type === 'SELL' || order.type === 'sell_inr';
     setSelectedOrder(null);
     setAppealTarget({
       marketOrderId: order.marketOrderId,
@@ -742,6 +782,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                 openDepositInr();
                 setShowClaimModal(true);
               }}
+              onOpenVerifyRelease={handleOpenVerifyReleaseFromMarketOrder}
             />
           )}
 
@@ -858,6 +899,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               releasingOrderId={releasingOrderId}
               cancellingOrderId={cancellingOrderId}
               subViewRequest={meSubViewRequest}
+              ordersFilterRequest={ordersFilterRequest}
               onRefresh={() => loadUserContext(user.uid)}
               onUserUpdated={(patch) => setUser((prev) => (prev ? { ...prev, ...patch } : prev))}
               onBankSaved={(saved) => setBankAccount(saved)}
@@ -865,6 +907,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               onPreviewScreenshot={(url, subtitle) => setPreviewImage({ url, subtitle })}
               onSelectOrder={setSelectedOrder}
               onSubmitLateProof={(order) => setLateProofOrder(order)}
+              onOpenVerifyReleaseForOrder={handleOpenVerifyReleaseFromOrderRecord}
               onReleaseEscrowForOrder={(order) =>
                 order.marketOrderId && handleReleaseEscrow(order.marketOrderId)
               }
@@ -961,6 +1004,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           <button
             type="button"
             onClick={() => {
+              setOrdersFilterRequest(null);
               setMeSubViewRequest({ view: 'menu', nonce: Date.now() });
               setActiveTab('me');
             }}
@@ -1019,7 +1063,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               selectedOrder.marketOrderId && cancellingOrderId === selectedOrder.marketOrderId
             )}
             canCancelActiveSell={
-              selectedOrder.type === 'SELL' &&
+              (selectedOrder.type === 'SELL' || selectedOrder.type === 'sell_inr') &&
               selectedOrder.status === 'pending' &&
               Boolean(
                 selectedOrder.marketOrderId &&
@@ -1031,6 +1075,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               setSelectedOrder(null);
               setLateProofOrder(order);
             }}
+            onOpenVerifyRelease={handleOpenVerifyReleaseFromOrderRecord}
             onReleaseEscrow={(order) =>
               order.marketOrderId && handleReleaseEscrow(order.marketOrderId)
             }
@@ -1038,6 +1083,28 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             onCancelSellOrder={(order) =>
               order.marketOrderId && handleCancelOwnSellOrder(order.marketOrderId)
             }
+          />
+        )}
+
+        {verifyReleaseTarget && (
+          <VerifyReleaseModal
+            target={verifyReleaseTarget}
+            releasing={releasingOrderId === verifyReleaseTarget.marketOrderId}
+            onClose={() => setVerifyReleaseTarget(null)}
+            onConfirmRelease={(target) => handleReleaseEscrow(target.marketOrderId)}
+            onRaiseAppeal={(target) => {
+              setVerifyReleaseTarget(null);
+              setAppealTarget({
+                marketOrderId: target.marketOrderId,
+                orderId: target.orderId,
+                amount: target.amount,
+                utrNumber: target.utrNumber,
+                screenshotUrl: target.screenshotUrl,
+                counterpartyName: target.buyerName,
+                role: 'seller',
+              });
+            }}
+            onPreviewImage={(url, subtitle) => setPreviewImage({ url, subtitle })}
           />
         )}
 

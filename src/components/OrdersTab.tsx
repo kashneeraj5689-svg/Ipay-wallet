@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -13,21 +13,7 @@ import type { OrderRecord } from '../types/ipay';
 import { formatDateTime, formatINR } from '../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from './StatusBadge';
 
-interface OrdersTabProps {
-  orders: OrderRecord[];
-  activeMarketOrderIds: Set<string>;
-  refreshing: boolean;
-  releasingOrderId: string | null;
-  cancellingOrderId: string | null;
-  onRefresh: () => void;
-  onSelectOrder: (order: OrderRecord) => void;
-  onSubmitLateProof: (order: OrderRecord) => void;
-  onReleaseEscrowForOrder: (order: OrderRecord) => void;
-  onOpenAppealForOrder: (order: OrderRecord) => void;
-  onCancelSellOrder: (order: OrderRecord) => void;
-}
-
-type FilterOption =
+export type OrderFilterOption =
   | 'all'
   | 'payment_submitted'
   | 'pending'
@@ -36,7 +22,23 @@ type FilterOption =
   | 'rejected'
   | 'expired';
 
-const FILTERS: { id: FilterOption; label: string }[] = [
+interface OrdersTabProps {
+  orders: OrderRecord[];
+  activeMarketOrderIds: Set<string>;
+  refreshing: boolean;
+  releasingOrderId: string | null;
+  cancellingOrderId: string | null;
+  initialFilterRequest?: { filter: OrderFilterOption; nonce: number } | null;
+  onRefresh: () => void;
+  onSelectOrder: (order: OrderRecord) => void;
+  onSubmitLateProof: (order: OrderRecord) => void;
+  onOpenVerifyReleaseForOrder?: (order: OrderRecord) => void;
+  onReleaseEscrowForOrder: (order: OrderRecord) => void;
+  onOpenAppealForOrder: (order: OrderRecord) => void;
+  onCancelSellOrder: (order: OrderRecord) => void;
+}
+
+const FILTERS: { id: OrderFilterOption; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'payment_submitted', label: 'Action / Verify' },
   { id: 'pending', label: 'Pending' },
@@ -52,14 +54,25 @@ export function OrdersTab({
   refreshing,
   releasingOrderId,
   cancellingOrderId,
+  initialFilterRequest,
   onRefresh,
   onSelectOrder,
   onSubmitLateProof,
+  onOpenVerifyReleaseForOrder,
   onReleaseEscrowForOrder,
   onOpenAppealForOrder,
   onCancelSellOrder,
 }: OrdersTabProps) {
-  const [filter, setFilter] = useState<FilterOption>('all');
+  const [filter, setFilter] = useState<OrderFilterOption>(
+    initialFilterRequest?.filter || 'all'
+  );
+
+  useEffect(() => {
+    if (initialFilterRequest) {
+      setFilter(initialFilterRequest.filter);
+    }
+  }, [initialFilterRequest]);
+
   const safeOrders = Array.isArray(orders) ? orders : [];
 
   const filtered =
@@ -149,8 +162,9 @@ export function OrdersTab({
       ) : (
         <div className="space-y-2.5">
           {filtered.map((order) => {
+            const isSellType = order.type === 'SELL' || order.type === 'sell_inr';
             const isSellerVerifying =
-              order.type === 'SELL' &&
+              isSellType &&
               order.status === 'payment_submitted' &&
               Boolean(order.marketOrderId);
             const isBuyerWaitingRelease =
@@ -161,7 +175,7 @@ export function OrdersTab({
               order.marketOrderId && releasingOrderId === order.marketOrderId
             );
             const isSellerCancellable =
-              order.type === 'SELL' &&
+              isSellType &&
               order.status === 'pending' &&
               Boolean(order.marketOrderId && activeMarketOrderIds.has(order.marketOrderId));
             const isCancelling = Boolean(
@@ -229,9 +243,9 @@ export function OrdersTab({
                       </span>
                     ) : order.status === 'expired' ? (
                       <span className="text-rose-400 font-semibold">10-min timer expired</span>
-                    ) : order.type === 'SELL' && order.status === 'pending' && order.isEscrowHeld ? (
+                    ) : isSellType && order.status === 'pending' && order.isEscrowHeld ? (
                       <span className="text-[#F3E5AB] font-semibold">Live in Market Pool</span>
-                    ) : order.type === 'SELL' &&
+                    ) : isSellType &&
                       (order.status === 'rejected' || order.status === 'cancelled') &&
                       order.isEscrowHeld ? (
                       <span className="text-emerald-400 font-semibold">Refunded to Wallet</span>
@@ -260,11 +274,15 @@ export function OrdersTab({
                     <button
                       type="button"
                       disabled={isReleasing}
-                      onClick={() => onReleaseEscrowForOrder(order)}
+                      onClick={() =>
+                        onOpenVerifyReleaseForOrder
+                          ? onOpenVerifyReleaseForOrder(order)
+                          : onReleaseEscrowForOrder(order)
+                      }
                       className="flex-1 min-h-[40px] px-3 rounded-full gold-btn disabled:opacity-60 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      {isReleasing ? 'Releasing...' : 'Confirm & Release Balance'}
+                      {isReleasing ? 'Releasing...' : 'Verify & Release'}
                     </button>
                     <button
                       type="button"

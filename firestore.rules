@@ -70,6 +70,10 @@ service cloud.firestore {
         'referralCode',
         'referredBy',
         'status',
+        'lastIp',
+        'ipHistory',
+        'userAgent',
+        'lastReleasedMarketOrderId',
         'createdAt'
       ]) &&
       data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
@@ -91,6 +95,10 @@ service cloud.firestore {
       data.referralCode is string && data.referralCode.size() >= 3 && data.referralCode.size() <= 32 &&
       data.referredBy is string && data.referredBy.size() <= 32 &&
       data.status is string && data.status in ['active', 'blocked'] &&
+      (!('lastIp' in data) || (data.lastIp is string && data.lastIp.size() <= 64)) &&
+      (!('ipHistory' in data) || data.ipHistory is list) &&
+      (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 300)) &&
+      (!('lastReleasedMarketOrderId' in data) || (data.lastReleasedMarketOrderId is string && data.lastReleasedMarketOrderId.size() <= 128)) &&
       data.createdAt is number && data.createdAt > 0;
     }
 
@@ -139,13 +147,15 @@ service cloud.firestore {
         'buyerName',
         'buyerOrderId',
         'appealId',
-        'referralCommissionCredited'
+        'referralCommissionCredited',
+        'payoutMethod',
+        'payoutDetails'
       ]) &&
       (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
       data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
       data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
       data.userMobile is string && data.userMobile.size() <= 20 &&
-      data.type is string && data.type in ['BUY', 'SELL'] &&
+      data.type is string && data.type in ['BUY', 'SELL', 'sell_inr'] &&
       data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
       data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100 &&
       data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000000 &&
@@ -154,6 +164,8 @@ service cloud.firestore {
       (!('payerUpiId' in data) || (data.payerUpiId is string && data.payerUpiId.size() <= 128)) &&
       (!('proofImageBase64' in data) || (data.proofImageBase64 is string && data.proofImageBase64.size() <= 900000)) &&
       (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 900000)) &&
+      (!('payoutMethod' in data) || (data.payoutMethod is string && data.payoutMethod in ['upi', 'bank'])) &&
+      (!('payoutDetails' in data) || (data.payoutDetails is string && data.payoutDetails.size() <= 300)) &&
       data.status is string && data.status in [
         'pending',
         'locked',
@@ -275,7 +287,14 @@ service cloud.firestore {
         'admin_debit',
         'admin_set',
         'order_approved',
-        'order_rejected'
+        'order_rejected',
+        'user_login',
+        'upi_added',
+        'upi_removed',
+        'bank_added',
+        'bank_removed',
+        'sell_inr_created',
+        'referral_joined'
       ] &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
       (!('message' in data) || (data.message is string && data.message.size() <= 400)) &&
@@ -363,7 +382,7 @@ service cloud.firestore {
       data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 100 &&
       data.commissionAmount is number && data.commissionAmount >= 0 && data.commissionAmount <= 100000000 &&
       data.totalReturn is number && data.totalReturn >= 0 && data.totalReturn <= 100000000 &&
-      data.upiId is string && data.upiId.size() >= 3 && data.upiId.size() <= 128 &&
+      data.upiId is string && data.upiId.size() <= 128 &&
       (!('upiApp' in data) || (data.upiApp is string && data.upiApp.size() <= 64)) &&
       (!('qrUrl' in data) || (data.qrUrl is string && data.qrUrl.size() <= 900000)) &&
       data.status is string && data.status in [
@@ -394,6 +413,103 @@ service cloud.firestore {
       data.createdAt is number && data.createdAt > 0;
     }
 
+    function isValidAppealPayload(data) {
+      return data.keys().hasAll([
+        'orderId',
+        'marketOrderId',
+        'filedByUid',
+        'filedByRole',
+        'amount',
+        'bankName',
+        'utrNumber',
+        'reason',
+        'appealCreatedAt',
+        'status'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'orderId',
+        'marketOrderId',
+        'buyerId',
+        'buyerName',
+        'buyerMobile',
+        'sellerId',
+        'sellerName',
+        'sellerMobile',
+        'filedByUid',
+        'filedByRole',
+        'amount',
+        'commissionAmount',
+        'totalReturn',
+        'bankName',
+        'utrNumber',
+        'screenshotUrl',
+        'videoProofUrl',
+        'reason',
+        'orderCreatedAt',
+        'paymentSubmittedAt',
+        'appealCreatedAt',
+        'status',
+        'resolvedAt',
+        'resolutionNote'
+      ]) &&
+      data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+      data.marketOrderId is string && data.marketOrderId.size() >= 1 && data.marketOrderId.size() <= 128 &&
+      data.filedByUid is string && data.filedByUid.size() >= 1 && data.filedByUid.size() <= 128 &&
+      data.filedByRole is string && data.filedByRole in ['buyer', 'seller'] &&
+      data.amount is number && data.amount > 0 && data.amount <= 100000000 &&
+      data.bankName is string && data.bankName.size() >= 2 && data.bankName.size() <= 120 &&
+      data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 64 &&
+      data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 1000 &&
+      data.appealCreatedAt is number && data.appealCreatedAt > 0 &&
+      data.status is string && data.status in ['open', 'resolved_buyer', 'resolved_seller'];
+    }
+
+    function canSellerCreditBuyer(buyerId) {
+      return isSignedIn() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'walletBalance', 'totalCommission', 'lastReleasedMarketOrderId']) &&
+        'lastReleasedMarketOrderId' in incoming() &&
+        isValidId(incoming().lastReleasedMarketOrderId) &&
+        incoming().uid == existing().uid &&
+        incoming().role == existing().role &&
+        incoming().status == existing().status &&
+        incoming().createdAt == existing().createdAt &&
+        exists(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)) &&
+        get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.sellerUid == request.auth.uid &&
+        get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.claimedByUid == buyerId &&
+        get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.status == 'payment_submitted' &&
+        getAfter(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.status == 'completed' &&
+        incoming().walletBalance == existing().walletBalance + get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.totalReturn &&
+        incoming().balance == existing().balance + get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.totalReturn &&
+        (
+          ('totalCommission' in existing() && incoming().totalCommission == existing().totalCommission + get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.commissionAmount) ||
+          (!('totalCommission' in existing()) && incoming().totalCommission == get(/databases/$(database)/documents/marketOrders/$(incoming().lastReleasedMarketOrderId)).data.commissionAmount)
+        );
+    }
+
+    function isSellerReleasingOrder(orderId, targetUid, expectedAmount) {
+      return isSignedIn() &&
+        isValidId(orderId) &&
+        (
+          (
+            exists(/databases/$(database)/documents/orders/$(orderId)) &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.sellerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.uid == targetUid &&
+            get(/databases/$(database)/documents/orders/$(orderId)).data.status == 'payment_submitted' &&
+            getAfter(/databases/$(database)/documents/orders/$(orderId)).data.status == 'completed' &&
+            expectedAmount == get(/databases/$(database)/documents/orders/$(orderId)).data.totalPayout
+          ) ||
+          (
+            exists(/databases/$(database)/documents/marketOrders/$(orderId)) &&
+            get(/databases/$(database)/documents/marketOrders/$(orderId)).data.sellerUid == request.auth.uid &&
+            get(/databases/$(database)/documents/marketOrders/$(orderId)).data.claimedByUid == targetUid &&
+            get(/databases/$(database)/documents/marketOrders/$(orderId)).data.status == 'payment_submitted' &&
+            getAfter(/databases/$(database)/documents/marketOrders/$(orderId)).data.status == 'completed' &&
+            expectedAmount == get(/databases/$(database)/documents/marketOrders/$(orderId)).data.totalReturn
+          )
+        );
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -406,14 +522,27 @@ service cloud.firestore {
         incoming().balance <= 100;
       allow update: if isValidId(userId) && isValidUserPayload(incoming()) && (
         isAdmin() ||
+        canSellerCreditBuyer(userId) ||
         (
           isOwner(userId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled', 'balance', 'walletBalance', 'frozenBalance']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled', 'balance', 'walletBalance', 'frozenBalance', 'appealHoldBalance', 'lastIp', 'ipHistory', 'userAgent']) &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&
           incoming().createdAt == existing().createdAt &&
           incoming().balance == incoming().walletBalance &&
+          (
+            !('appealHoldBalance' in incoming().diff(existing()).affectedKeys()) ||
+            (
+              'frozenBalance' in existing() &&
+              'frozenBalance' in incoming() &&
+              incoming().frozenBalance < existing().frozenBalance &&
+              (
+                ('appealHoldBalance' in existing() && incoming().appealHoldBalance - existing().appealHoldBalance == existing().frozenBalance - incoming().frozenBalance) ||
+                (!('appealHoldBalance' in existing()) && incoming().appealHoldBalance == existing().frozenBalance - incoming().frozenBalance)
+              )
+            )
+          ) &&
           (
             incoming().walletBalance <= existing().walletBalance ||
             (
@@ -457,8 +586,10 @@ service cloud.firestore {
           (
             (existing().uid == request.auth.uid && existing().status == 'expired' && incoming().status == 'pending') ||
             (existing().uid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal', 'cancelled']) ||
-            (existing().sellerUid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal']) ||
-            (existing().type == 'SELL' && existing().status == 'pending' && incoming().status == 'payment_submitted' && incoming().buyerUid == request.auth.uid)
+            (existing().uid == request.auth.uid && existing().type in ['SELL', 'sell_inr'] && existing().status == 'payment_submitted' && incoming().status in ['completed', 'approved']) ||
+            (existing().sellerUid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal', 'completed', 'approved']) ||
+            (existing().buyerUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status == 'under_appeal') ||
+            (existing().type in ['SELL', 'sell_inr'] && existing().status == 'pending' && incoming().status == 'payment_submitted' && incoming().buyerUid == request.auth.uid)
           )
         )
       );
@@ -504,7 +635,24 @@ service cloud.firestore {
         (
           isSignedIn() &&
           incoming().uid == request.auth.uid &&
-          incoming().type in ['welcome_bonus', 'sell_lock', 'sell_refund']
+          incoming().type in [
+            'welcome_bonus',
+            'sell_lock',
+            'sell_release',
+            'sell_refund',
+            'sell_inr_created',
+            'user_login',
+            'upi_added',
+            'upi_removed',
+            'bank_added',
+            'bank_removed',
+            'referral_joined'
+          ]
+        ) ||
+        (
+          incoming().type == 'buy_credit' &&
+          'orderId' in incoming() &&
+          isSellerReleasingOrder(incoming().orderId, incoming().uid, incoming().amount)
         )
       );
       allow update, delete: if false;
@@ -513,7 +661,13 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
-      allow create: if isValidId(notifId) && isAdmin() && isValidNotificationPayload(incoming());
+      allow create: if isValidId(notifId) && isValidNotificationPayload(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().status == 'approved' &&
+          isSellerReleasingOrder(incoming().orderId, incoming().uid, incoming().amount)
+        )
+      );
       allow update: if isValidId(notifId) && isValidNotificationPayload(incoming()) && (
         isAdmin() ||
         (
@@ -543,12 +697,44 @@ service cloud.firestore {
           (
             (existing().status in ['active', 'available'] && incoming().status == 'locked' && incoming().claimedByUid == request.auth.uid) ||
             (existing().status in ['locked', 'pending_payment', 'claimed'] && existing().claimedByUid == request.auth.uid && incoming().status in ['active', 'available', 'payment_submitted', 'completed']) ||
-            (existing().sellerUid == request.auth.uid && existing().status in ['active', 'available', 'payment_submitted'] && incoming().status in ['cancelled', 'under_appeal']) ||
+            (existing().sellerUid == request.auth.uid && existing().status in ['active', 'available'] && incoming().status in ['cancelled', 'under_appeal']) ||
+            (existing().sellerUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status in ['completed', 'under_appeal']) ||
             (existing().claimedByUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status == 'under_appeal')
           )
         )
       );
       allow delete: if isValidId(marketOrderId) && isAdmin();
+    }
+
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          existing().buyerId == request.auth.uid ||
+          existing().sellerId == request.auth.uid ||
+          existing().filedByUid == request.auth.uid
+        ))
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          resource.data.buyerId == request.auth.uid ||
+          resource.data.sellerId == request.auth.uid ||
+          resource.data.filedByUid == request.auth.uid
+        )
+      );
+      allow create: if isValidId(appealId) && isValidAppealPayload(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().filedByUid == request.auth.uid &&
+          (incoming().buyerId == request.auth.uid || incoming().sellerId == request.auth.uid) &&
+          incoming().status == 'open'
+        )
+      );
+      allow update: if isValidId(appealId) && isAdmin() && isValidAppealPayload(incoming()) &&
+        existing().status == 'open' &&
+        incoming().status in ['resolved_buyer', 'resolved_seller'];
+      allow delete: if false;
     }
 
     match /referralCodes/{code} {

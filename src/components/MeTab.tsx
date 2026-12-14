@@ -30,7 +30,7 @@ import type {
 } from '../types/ipay';
 import { NEW_USER_BONUS_TITLE, updateUserProfileName } from '../lib/database';
 import { copyText, formatDateTime, formatDecimal, formatINR, getUserDisplayId } from '../lib/utils';
-import { OrdersTab } from './OrdersTab';
+import { OrdersTab, type OrderFilterOption } from './OrdersTab';
 import { BankTab } from './BankTab';
 import { StatusBadge } from './StatusBadge';
 import { useToast } from './Toast';
@@ -57,6 +57,7 @@ interface MeTabProps {
   releasingOrderId: string | null;
   cancellingOrderId: string | null;
   subViewRequest?: { view: MeSubView; nonce: number } | null;
+  ordersFilterRequest?: { filter: OrderFilterOption; nonce: number } | null;
   onRefresh: () => void;
   onUserUpdated: (patch: Partial<UserRecord>) => void;
   onBankSaved: (account: BankAccount) => void;
@@ -64,6 +65,7 @@ interface MeTabProps {
   onPreviewScreenshot: (url: string, subtitle?: string) => void;
   onSelectOrder: (order: OrderRecord) => void;
   onSubmitLateProof: (order: OrderRecord) => void;
+  onOpenVerifyReleaseForOrder?: (order: OrderRecord) => void;
   onReleaseEscrowForOrder: (order: OrderRecord) => void;
   onOpenAppealForOrder: (order: OrderRecord) => void;
   onCancelSellOrder: (order: OrderRecord) => void;
@@ -84,6 +86,7 @@ export function MeTab({
   releasingOrderId,
   cancellingOrderId,
   subViewRequest,
+  ordersFilterRequest,
   onRefresh,
   onUserUpdated,
   onBankSaved,
@@ -91,6 +94,7 @@ export function MeTab({
   onPreviewScreenshot,
   onSelectOrder,
   onSubmitLateProof,
+  onOpenVerifyReleaseForOrder,
   onReleaseEscrowForOrder,
   onOpenAppealForOrder,
   onCancelSellOrder,
@@ -183,9 +187,11 @@ export function MeTab({
           refreshing={refreshing}
           releasingOrderId={releasingOrderId}
           cancellingOrderId={cancellingOrderId}
+          initialFilterRequest={ordersFilterRequest}
           onRefresh={onRefresh}
           onSelectOrder={onSelectOrder}
           onSubmitLateProof={onSubmitLateProof}
+          onOpenVerifyReleaseForOrder={onOpenVerifyReleaseForOrder}
           onReleaseEscrowForOrder={onReleaseEscrowForOrder}
           onOpenAppealForOrder={onOpenAppealForOrder}
           onCancelSellOrder={onCancelSellOrder}
@@ -221,7 +227,7 @@ export function MeTab({
   if (subView === 'recharge_history' || subView === 'token_history') {
     const isRecharge = subView === 'recharge_history';
     const buyOrders = safeOrders.filter((o) => o.type === 'BUY');
-    const sellOrders = safeOrders.filter((o) => o.type === 'SELL');
+    const sellOrders = safeOrders.filter((o) => o.type === 'SELL' || o.type === 'sell_inr');
 
     const baseLogs: TokenHistoryEntry[] = [...safeTokenLogs];
     for (const tx of safeTransactions) {
