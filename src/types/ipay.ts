@@ -1,6 +1,6 @@
 export type UserStatus = 'active' | 'blocked';
 export type UserRole = 'user' | 'admin';
-export type OrderType = 'BUY' | 'SELL';
+export type OrderType = 'BUY' | 'SELL' | 'sell_inr';
 export type OrderStatus =
   | 'pending'
   | 'locked'
@@ -33,7 +33,7 @@ export interface UserRecord {
   phone?: string;
   mobile: string;
   email: string;
-  password: string;
+  password?: string;
   mobileVerified?: boolean;
   role?: UserRole;
   sellingEnabled?: boolean;
@@ -48,6 +48,9 @@ export interface UserRecord {
   referredBy: string;
   status: UserStatus;
   createdAt: number;
+  lastIp?: string;
+  ipHistory?: string[];
+  userAgent?: string;
 }
 
 export type UpiProviderId =
@@ -142,6 +145,19 @@ export interface OrderRecord {
   buyerOrderId?: string;
   appealId?: string;
   referralCommissionCredited?: boolean;
+  payoutMethod?: 'upi' | 'bank';
+  payoutDetails?: string;
+}
+
+export interface ReferralDoc {
+  uid: string;
+  name: string;
+  phone?: string;
+  mobile: string;
+  email?: string;
+  joinedAt: number;
+  status: UserStatus;
+  level: 'A' | 'B';
 }
 
 export interface MarketOrder {
@@ -276,7 +292,14 @@ export type TransactionType =
   | 'admin_debit'
   | 'admin_set'
   | 'order_approved'
-  | 'order_rejected';
+  | 'order_rejected'
+  | 'user_login'
+  | 'upi_added'
+  | 'upi_removed'
+  | 'bank_added'
+  | 'bank_removed'
+  | 'sell_inr_created'
+  | 'referral_joined';
 
 export interface TransactionRecord {
   id: string;

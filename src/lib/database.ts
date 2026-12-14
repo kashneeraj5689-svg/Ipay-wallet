@@ -17,6 +17,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import {
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -57,6 +58,7 @@ import type {
   OrderStatus,
   PaymentMethodBank,
   PaymentMethodUpi,
+  ReferralDoc,
   ReferralMemberNode,
   ReferralSummaryNode,
   TeamMemberSummary,
@@ -1835,6 +1837,49 @@ export async function registerUser(input: {
     createdAt: now,
   }).catch(() => {});
 
+  // Link referrer and save to referrer's referrals subcollection in real-time
+  if (referredBy) {
+    try {
+      const refCodeSnap = await getDoc(doc(firestoreDb, 'referralCodes', referredBy)).catch(() => null);
+      if (refCodeSnap?.exists()) {
+        const referrerUid = refCodeSnap.data()?.ownerUid;
+        if (referrerUid && referrerUid !== uid) {
+          const referralDoc: ReferralDoc = {
+            uid,
+            name,
+            phone: mobile,
+            mobile,
+            email: email || '',
+            joinedAt: now,
+            status: 'active',
+            level: 'A',
+          };
+          await setDoc(doc(firestoreDb, 'users', referrerUid, 'referrals', uid), referralDoc).catch(() => {});
+
+          const refTxId = generateId('TXN');
+          await setDoc(
+            doc(firestoreDb, 'transactions', refTxId),
+            buildFirestoreTransactionPayload(refTxId, {
+              uid: referrerUid,
+              type: 'referral_joined',
+              title: 'New Referral Joined!',
+              message: `${name} registered using your referral code ${referredBy}.`,
+              status: 'info',
+              amount: 0,
+              balanceAfter: 0,
+              createdAt: now,
+            })
+          ).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal referral subcollection write
+    }
+  }
+
+  // Record IP and device user-agent session
+  void recordUserSessionTracking(uid).catch(() => {});
+
   const { uid: _omitUid, ...newUserBody } = firestoreUserDoc;
   void _omitUid;
 
@@ -1920,7 +1965,175 @@ export async function loginUser(mobileInput: string, password: string): Promise<
   store.users[uid] = rest;
   writeLocalStore(store);
 
+  // Record IP and device tracking for user login
+  void recordUserSessionTracking(uid).catch(() => {});
+
   return userRecord;
+}
+
+export async function captureClientIp(): Promise<string> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch('https://api.ipify.org?format=json', { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const data = await res.json();
+    return typeof data.ip === 'string' ? data.ip.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function recordUserSessionTracking(uid: string): Promise<void> {
+  if (!uid || uid === ADMIN_UID) return;
+  const ip = await captureClientIp();
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 300) : '';
+
+  const firestoreDb = getFirestoreDb();
+  const userRef = doc(firestoreDb, 'users', uid);
+  const now = Date.now();
+
+  try {
+    const updates: Record<string, unknown> = {
+      userAgent: ua,
+    };
+    if (ip) {
+      updates.lastIp = ip;
+      updates.ipHistory = arrayUnion(ip);
+    }
+    await updateDoc(userRef, updates).catch(() => {});
+
+    const txId = generateId('TXN');
+    await setDoc(
+      doc(firestoreDb, 'transactions', txId),
+      buildFirestoreTransactionPayload(txId, {
+        uid,
+        type: 'user_login',
+        title: 'User Login & Session Detected',
+        message: `Session from IP: ${ip || 'Unknown'} (${ua.includes('Mobile') ? 'Mobile' : 'Desktop'})`,
+        status: 'info',
+        amount: 0,
+        balanceAfter: 0,
+        createdAt: now,
+      })
+    ).catch(() => {});
+  } catch {
+    // Non-fatal tracking
+  }
+}
+
+export function subscribeUserReferralsRealtime(
+  uid: string,
+  onReferrals: (referrals: ReferralDoc[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) {
+    onReferrals([]);
+    return () => {};
+  }
+  const firestoreDb = getFirestoreDb();
+  const referralsCol = collection(firestoreDb, 'users', uid, 'referrals');
+  return onSnapshot(
+    referralsCol,
+    (snap) => {
+      const list: ReferralDoc[] = [];
+      snap.forEach((docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as ReferralDoc;
+          list.push({
+            ...data,
+            uid: data.uid || docSnap.id,
+          });
+        }
+      });
+      list.sort((a, b) => (b.joinedAt || 0) - (a.joinedAt || 0));
+      onReferrals(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+export function subscribeUserActivityRealtime(
+  uid: string,
+  onActivity: (data: { transactions: TransactionRecord[]; orders: OrderRecord[] }) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) {
+    onActivity({ transactions: [], orders: [] });
+    return () => {};
+  }
+  const firestoreDb = getFirestoreDb();
+  let latestTxs: TransactionRecord[] = [];
+  let latestOrders: OrderRecord[] = [];
+
+  const txQuery = fsQuery(
+    collection(firestoreDb, 'transactions'),
+    where('uid', '==', uid),
+    limit(50)
+  );
+
+  const ordQuery = fsQuery(
+    collection(firestoreDb, 'orders'),
+    where('uid', '==', uid),
+    limit(50)
+  );
+
+  const unsubTx = onSnapshot(
+    txQuery,
+    (snap) => {
+      latestTxs = [];
+      snap.forEach((docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as Partial<TransactionRecord>;
+          latestTxs.push({
+            ...data,
+            id: docSnap.id,
+            uid,
+            type: (data.type || 'admin_credit') as TransactionType,
+            title: String(data.title || 'Wallet Activity'),
+            amount: Number(data.amount || 0),
+            balanceAfter: Number(data.balanceAfter || 0),
+            createdAt: parseTimestampMs(data.createdAt),
+          } as TransactionRecord);
+        }
+      });
+      latestTxs.sort((a, b) => b.createdAt - a.createdAt);
+      onActivity({ transactions: latestTxs, orders: latestOrders });
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  const unsubOrd = onSnapshot(
+    ordQuery,
+    (snap) => {
+      latestOrders = [];
+      snap.forEach((docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+          latestOrders.push({
+            ...data,
+            orderId: docSnap.id,
+            createdAt: parseTimestampMs(data.createdAt),
+          } as OrderRecord);
+        }
+      });
+      latestOrders.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      onActivity({ transactions: latestTxs, orders: latestOrders });
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    unsubTx();
+    unsubOrd();
+  };
 }
 
 export async function getUserById(uid: string): Promise<UserRecord | null> {
@@ -2561,6 +2774,126 @@ export async function createSellOrder(input: {
   };
 }
 
+export async function createSellInrOrder(input: {
+  user: UserRecord;
+  amount: number;
+  payoutMethod: 'upi' | 'bank';
+  payoutDetails: string;
+  payerUpiId?: string;
+}): Promise<{
+  order: OrderRecord;
+  newWalletBalance: number;
+  newFrozenBalance: number;
+}> {
+  const amount = Math.round(Number(input.amount));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error('Please enter a valid sell amount.');
+  }
+  if (amount < 100) {
+    throw new Error('Minimum Sell INR amount is ₹100.');
+  }
+
+  const now = Date.now();
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const orderId = generateId('SELL');
+  const txId = generateId('TXN');
+
+  const orderBody: Omit<OrderRecord, 'orderId'> = {
+    uid: input.user.uid,
+    userName: input.user.name,
+    userMobile: input.user.mobile,
+    type: 'sell_inr',
+    amount,
+    commissionRate: 0,
+    commissionAmount: 0,
+    totalPayout: amount,
+    payerUpiId: input.payerUpiId || '',
+    payoutMethod: input.payoutMethod,
+    payoutDetails: input.payoutDetails,
+    status: 'pending',
+    createdAt: now,
+  };
+
+  let newWalletBalance = 0;
+  let newFrozenBalance = 0;
+
+  try {
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const userRef = doc(firestoreDb, 'users', input.user.uid);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('User account not found.');
+      }
+      const userData = normalizeUserRecord(
+        input.user.uid,
+        userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+      const currentBalance = Number(userData.walletBalance || 0);
+      const currentFrozen = Number(userData.frozenBalance || 0);
+      if (currentBalance <= 0 || amount > currentBalance) {
+        throw new Error('Insufficient available wallet balance to sell.');
+      }
+
+      newWalletBalance = Math.round((currentBalance - amount) * 100) / 100;
+      newFrozenBalance = Math.round((currentFrozen + amount) * 100) / 100;
+
+      tx.update(userRef, {
+        balance: newWalletBalance,
+        walletBalance: newWalletBalance,
+        frozenBalance: newFrozenBalance,
+      });
+      tx.set(
+        doc(firestoreDb, 'orders', orderId),
+        stripUndefined({ orderId, ...orderBody })
+      );
+      tx.set(
+        doc(firestoreDb, 'transactions', txId),
+        buildFirestoreTransactionPayload(txId, {
+          uid: input.user.uid,
+          type: 'sell_inr_created',
+          title: `Sell INR Request (-₹${amount.toLocaleString('en-IN')})`,
+          message: `Sell order ₹${amount.toLocaleString('en-IN')} submitted to admin via ${input.payoutMethod === 'bank' ? 'Bank Account' : 'UPI'}.`,
+          status: 'info',
+          amount: -amount,
+          balanceAfter: newWalletBalance,
+          orderId,
+          createdAt: now,
+        })
+      );
+    });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${input.user.uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to create Sell INR order.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[input.user.uid]) {
+    store.users[input.user.uid].walletBalance = newWalletBalance;
+    store.users[input.user.uid].balance = newWalletBalance;
+    store.users[input.user.uid].frozenBalance = newFrozenBalance;
+  }
+  store.orders[orderId] = orderBody;
+  appendTransactionLocal(store, {
+    uid: input.user.uid,
+    type: 'sell_inr_created',
+    title: `Sell INR Request (-₹${amount.toLocaleString('en-IN')})`,
+    amount: -amount,
+    balanceAfter: newWalletBalance,
+    orderId,
+    createdAt: now,
+  });
+  writeLocalStore(store);
+
+  return {
+    order: { orderId, ...orderBody },
+    newWalletBalance,
+    newFrozenBalance,
+  };
+}
+
 export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
   if (!uid) return [];
   await waitForAuthReady();
@@ -2760,7 +3093,7 @@ export async function approveOrder(orderId: string): Promise<void> {
   await ensureAdminFirebaseAuth();
   const firestoreDb = getFirestoreDb();
 
-  let approvedOrderType: 'BUY' | 'SELL' = 'BUY';
+  let approvedOrderType: 'BUY' | 'SELL' | 'sell_inr' = 'BUY';
   let buyerOrderToCreditReferral = '';
 
   try {
@@ -2911,7 +3244,7 @@ export async function approveOrder(orderId: string): Promise<void> {
         const sellAmt = Math.round(Number(order.amount || 0) * 100) / 100;
         let balanceAfterSell = Number(userData.walletBalance || 0);
 
-        if (order.isEscrowHeld) {
+        if (order.isEscrowHeld || order.type === 'sell_inr') {
           const decFrozen = Math.min(Number(userData.frozenBalance || 0), sellAmt);
           if (decFrozen > 0) {
             tx.update(userRef, { frozenBalance: increment(-decFrozen) });
@@ -3082,7 +3415,7 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
       const marketSnap = marketRef ? await tx.get(marketRef) : null;
       const marketItem = marketSnap?.exists() ? (marketSnap.data() as MarketOrder) : null;
 
-      if (order.type === 'SELL') {
+      if (order.type === 'SELL' || order.type === 'sell_inr') {
         const buyerOrderRef = marketItem?.buyerOrderId
           ? doc(firestoreDb, 'orders', marketItem.buyerOrderId)
           : null;
@@ -3097,7 +3430,7 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
         const amt = Math.round(Number(order.amount || 0) * 100) / 100;
         let nextWallet = Number(userData?.walletBalance || 0);
 
-        if (order.isEscrowHeld && userData) {
+        if ((order.isEscrowHeld || order.type === 'sell_inr') && userData) {
           const refundFrozen = Math.min(Number(userData.frozenBalance || 0), amt);
           nextWallet = Math.round((Number(userData.walletBalance || 0) + amt) * 100) / 100;
           tx.update(userRef, {

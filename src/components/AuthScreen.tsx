@@ -238,9 +238,16 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
                 <div className="rounded-2xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 px-3.5 py-2.5 flex items-start gap-2 text-xs text-[#F3E5AB] leading-relaxed">
                   <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#D4AF37]" />
                   <span>
-                    Contact 24/7 Support at{' '}
-                    <span className="font-mono font-semibold">support@ipay.exchange</span> with your
-                    registered mobile number to verify and reset access.
+                    Contact 24/7 Official Support on Telegram at{' '}
+                    <a
+                      href="https://t.me/ipay_official_support"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono font-bold text-white underline hover:text-[#F3E5AB]"
+                    >
+                      @ipay_official_support
+                    </a>{' '}
+                    with your registered mobile number to verify and reset access.
                   </span>
                 </div>
               )}

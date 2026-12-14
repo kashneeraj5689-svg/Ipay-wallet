@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, FileText, Loader2, RefreshCw, Users } from 'lucide-react';
-import type { TeamSummary, UserRecord } from '../types/ipay';
-import { getTeamSummary } from '../lib/database';
+import type { ReferralDoc, TeamMemberSummary, TeamSummary, UserRecord } from '../types/ipay';
+import { getTeamSummary, subscribeUserReferralsRealtime } from '../lib/database';
 import { copyText, formatDateTime, formatDecimal, formatINR } from '../lib/utils';
 import { useToast } from './Toast';
 
@@ -18,6 +18,7 @@ function maskMobile(mobile: string): string {
 export function TeamTab({ user }: TeamTabProps) {
   const { showToast } = useToast();
   const [summary, setSummary] = useState<TeamSummary | null>(null);
+  const [liveReferrals, setLiveReferrals] = useState<ReferralDoc[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -28,22 +29,33 @@ export function TeamTab({ user }: TeamTabProps) {
       : `https://ipay.app/regist?code=${referralCode}`;
 
   const loadTeam = async () => {
-    setLoading(true);
     try {
       const data = await getTeamSummary(user);
       setSummary({
         ...data,
         members: Array.isArray(data?.members) ? data.members : [],
       });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to load team stats.', 'error');
-    } finally {
-      setLoading(false);
+    } catch {
+      // Background catch
     }
   };
 
   useEffect(() => {
+    setLoading(true);
     loadTeam();
+
+    const unsub = subscribeUserReferralsRealtime(
+      user.uid,
+      (list) => {
+        setLiveReferrals(list);
+        setLoading(false);
+      },
+      () => {
+        setLoading(false);
+      }
+    );
+
+    return () => unsub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.uid, user.referralCode]);
 
@@ -56,7 +68,23 @@ export function TeamTab({ user }: TeamTabProps) {
     }
   };
 
-  const members = Array.isArray(summary?.members) ? summary.members : [];
+  const summaryMembers = Array.isArray(summary?.members) ? summary.members : [];
+  const displayMembers: TeamMemberSummary[] = liveReferrals.length > 0
+    ? liveReferrals.map((ref) => {
+        const found = summaryMembers.find((m) => m.uid === ref.uid);
+        return {
+          uid: ref.uid,
+          name: ref.name,
+          mobile: ref.mobile || ref.phone || '',
+          level: (ref.level as 'A' | 'B') || 'A',
+          volume: found?.volume || 0,
+          earnedCommission: found?.earnedCommission || 0,
+          createdAt: ref.joinedAt || 0,
+        };
+      })
+    : summaryMembers;
+
+  const totalTeamCount = Math.max(summary?.totalTeamCount || 0, displayMembers.length);
 
   return (
     <div className="space-y-4">
@@ -93,7 +121,7 @@ export function TeamTab({ user }: TeamTabProps) {
               <span className="text-xs text-slate-400">INR</span>
             </p>
             <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-              L1: {summary?.levelACount || 0} · L2: {summary?.levelBCount || 0}
+              L1: {Math.max(summary?.levelACount || 0, displayMembers.length)} · L2: {summary?.levelBCount || 0}
             </p>
           </div>
         </div>
@@ -102,7 +130,7 @@ export function TeamTab({ user }: TeamTabProps) {
           <div className="flex items-center gap-2 text-slate-300">
             <Users className="w-4 h-4 text-[#F3E5AB]" />
             <span className="font-bold text-white tabular-nums">
-              {summary ? summary.totalTeamCount : 0}
+              {totalTeamCount}
             </span>
             <span>Members</span>
           </div>
@@ -139,16 +167,16 @@ export function TeamTab({ user }: TeamTabProps) {
         <div className="px-4 py-3.5 border-b border-[#D4AF37]/15 flex items-center justify-between">
           <h2 className="text-sm font-bold text-white">Team Detail</h2>
           <span className="text-xs text-slate-400 tabular-nums">
-            {members.length} members
+            {displayMembers.length} members
           </span>
         </div>
 
-        {loading && !summary ? (
+        {loading && displayMembers.length === 0 ? (
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-400">
             <Loader2 className="w-5 h-5 animate-spin text-[#F3E5AB]" />
             <p className="text-xs">Loading team members...</p>
           </div>
-        ) : members.length === 0 ? (
+        ) : displayMembers.length === 0 ? (
           <div className="py-12 px-5 flex flex-col items-center justify-center text-center">
             <div className="w-12 h-12 rounded-2xl glass-inset text-slate-500 flex items-center justify-center mb-3">
               <FileText className="w-6 h-6" />
@@ -160,7 +188,7 @@ export function TeamTab({ user }: TeamTabProps) {
           </div>
         ) : (
           <div className="divide-y divide-white/10">
-            {members.map((member) => (
+            {displayMembers.map((member) => (
               <div key={member.uid} className="px-4 py-3.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">

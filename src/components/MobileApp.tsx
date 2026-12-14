@@ -73,6 +73,7 @@ import { OrderDetailModal } from './OrderDetailModal';
 import { ClaimMarketOrderModal } from './ClaimMarketOrderModal';
 import { LateProofModal } from './LateProofModal';
 import { AppealModal, type AppealTarget } from './AppealModal';
+import { SellInrModal } from './SellInrModal';
 import { useToast } from './Toast';
 
 const SESSION_UID_KEY = 'ipay_user_uid_v1';
@@ -118,6 +119,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   const [releasingOrderId, setReleasingOrderId] = useState<string | null>(null);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
   const [showClaimModal, setShowClaimModal] = useState(false);
+  const [showSellInrModal, setShowSellInrModal] = useState(false);
 
   const [settings, setSettings] = useState<AppSettings>(() => getLocalCachedSettings());
   const [usdtConfig, setUsdtConfig] = useState<UsdtDepositConfig>(() =>
@@ -732,6 +734,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               refreshing={refreshing}
               onRefresh={() => loadUserContext(user.uid)}
               onGoToDepositInr={openDepositInr}
+              onOpenSellInr={() => setShowSellInrModal(true)}
               onGoToUpiSend={() => openUpiMode('send')}
               onGoToUpiReceive={() => openUpiMode('receive')}
               onGoToTeam={() => setActiveTab('team')}
@@ -1061,6 +1064,34 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             onSubmitted={() => {
               setAppealTarget(null);
               loadUserContext(user.uid, true);
+            }}
+          />
+        )}
+
+        {showSellInrModal && (
+          <SellInrModal
+            isOpen={showSellInrModal}
+            onClose={() => setShowSellInrModal(false)}
+            user={user}
+            paymentMethods={paymentMethods}
+            bankAccount={bankAccount}
+            onSuccess={(newOrder, newWallet, newFrozen) => {
+              setUser((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      walletBalance: newWallet,
+                      balance: newWallet,
+                      frozenBalance: newFrozen,
+                    }
+                  : null
+              );
+              setOrders((prev) => [newOrder, ...prev]);
+              loadUserContext(user.uid, true);
+            }}
+            onOpenAddPayment={() => {
+              setShowSellInrModal(false);
+              setActiveTab('upi');
             }}
           />
         )}

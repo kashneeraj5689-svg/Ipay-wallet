@@ -91,6 +91,21 @@
           "enum": ["active", "blocked"],
           "description": "Account status."
         },
+        "lastIp": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Last logged in IP address."
+        },
+        "ipHistory": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 64 },
+          "description": "Historical IP addresses recorded on login/signup."
+        },
+        "userAgent": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Last recorded browser User-Agent."
+        },
         "createdAt": {
           "type": "number",
           "description": "Unix epoch timestamp in milliseconds."
@@ -130,7 +145,7 @@
         "uid": { "type": "string", "maxLength": 128 },
         "userName": { "type": "string", "maxLength": 100 },
         "userMobile": { "type": "string", "maxLength": 20 },
-        "type": { "type": "string", "enum": ["BUY", "SELL"] },
+        "type": { "type": "string", "enum": ["BUY", "SELL", "sell_inr"] },
         "amount": { "type": "number" },
         "commissionRate": { "type": "number" },
         "commissionAmount": { "type": "number" },
@@ -139,6 +154,8 @@
         "payerUpiId": { "type": "string", "maxLength": 128 },
         "proofImageBase64": { "type": "string", "maxLength": 900000 },
         "paymentScreenshot": { "type": "string", "maxLength": 900000 },
+        "payoutMethod": { "type": "string", "enum": ["upi", "bank"] },
+        "payoutDetails": { "type": "string", "maxLength": 300 },
         "status": {
           "type": "string",
           "enum": [
@@ -258,7 +275,14 @@
             "admin_debit",
             "admin_set",
             "order_approved",
-            "order_rejected"
+            "order_rejected",
+            "user_login",
+            "upi_added",
+            "upi_removed",
+            "bank_added",
+            "bank_removed",
+            "sell_inr_created",
+            "referral_joined"
           ]
         },
         "title": { "type": "string", "maxLength": 240 },
@@ -289,6 +313,22 @@
         "createdAt": { "type": "number" }
       },
       "required": ["uid", "orderId", "orderKind", "status", "title", "message", "amount", "read", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Referral member entry stored under a user's referrals subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 20 },
+        "mobile": { "type": "string", "maxLength": 20 },
+        "email": { "type": "string", "maxLength": 160 },
+        "joinedAt": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "blocked"] },
+        "level": { "type": "string", "enum": ["A", "B"] }
+      },
+      "required": ["uid", "name", "mobile", "joinedAt", "status", "level"]
     },
     "MarketOrder": {
       "title": "MarketOrder",
@@ -340,6 +380,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
       "description": "User profile documents keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/referrals/{referralId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "User referral network entries."
     },
     "/referralCodes/{code}": {
       "schema": { "$ref": "#/entities/ReferralCodeLookup" },

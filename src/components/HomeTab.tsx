@@ -40,6 +40,7 @@ interface HomeTabProps {
   refreshing: boolean;
   onRefresh: () => void;
   onGoToDepositInr: () => void;
+  onOpenSellInr?: () => void;
   onGoToUpiSend: () => void;
   onGoToUpiReceive: () => void;
   onGoToTeam: () => void;
@@ -60,6 +61,7 @@ export function HomeTab({
   refreshing,
   onRefresh,
   onGoToDepositInr,
+  onOpenSellInr,
   onGoToUpiSend,
   onGoToUpiReceive,
   onGoToTeam,
@@ -178,7 +180,7 @@ export function HomeTab({
           </button>
           <button
             type="button"
-            onClick={onGoToUpiSend}
+            onClick={onOpenSellInr || onGoToUpiSend}
             className="min-h-[42px] rounded-xl glass-inset hover:border-[#D4AF37]/40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             Sell INR
