@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   BookOpen,
   CheckCircle2,
   ChevronRight,
@@ -11,6 +13,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -40,6 +43,7 @@ interface HomeTabProps {
   refreshing: boolean;
   onRefresh: () => void;
   onGoToDepositInr: () => void;
+  onGoToDepositUsdt: () => void;
   onOpenSellInr?: () => void;
   onGoToUpiSend: () => void;
   onGoToUpiReceive: () => void;
@@ -62,6 +66,7 @@ export function HomeTab({
   refreshing,
   onRefresh,
   onGoToDepositInr,
+  onGoToDepositUsdt,
   onOpenSellInr,
   onGoToUpiSend,
   onGoToUpiReceive,
@@ -176,22 +181,49 @@ export function HomeTab({
           <span className="text-base font-bold text-[#F3E5AB]">INR</span>
         </div>
 
-        <div className="pt-3 border-t border-[#D4AF37]/15 grid grid-cols-2 gap-2.5">
+        <div className="pt-3 border-t border-[#D4AF37]/15 grid grid-cols-4 gap-2">
           <button
             type="button"
             onClick={onGoToDepositInr}
-            className="min-h-[42px] rounded-xl gold-btn text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+            className="min-h-[68px] px-1.5 py-2 rounded-xl gold-btn flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer"
           >
-            Buy INR
-            <ChevronRight className="w-4 h-4" />
+            <span className="w-7 h-7 rounded-lg bg-[#0B0D10]/15 flex items-center justify-center shrink-0">
+              <ArrowDownLeft className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-extrabold leading-tight">Buy</span>
           </button>
+
           <button
             type="button"
             onClick={onOpenSellInr || onGoToUpiSend}
-            className="min-h-[42px] rounded-xl glass-inset hover:border-[#D4AF37]/40 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            className="min-h-[68px] px-1.5 py-2 rounded-xl glass-inset hover:border-[#D4AF37]/45 text-white flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
           >
-            Sell INR
-            <ChevronRight className="w-4 h-4 text-[#F3E5AB]" />
+            <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+              <ArrowUpRight className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold leading-tight">Sell</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoToDepositUsdt}
+            className="min-h-[68px] px-1.5 py-2 rounded-xl glass-inset hover:border-[#D4AF37]/45 text-white flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+          >
+            <span className="w-7 h-7 rounded-lg bg-[#26A17B]/20 text-[#34D399] flex items-center justify-center shrink-0">
+              <Coins className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold leading-tight whitespace-nowrap">USDT Sell</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoToTeam}
+            className="min-h-[68px] px-1.5 py-2 rounded-xl glass-inset hover:border-[#D4AF37]/45 text-white flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+          >
+            <span className="w-7 h-7 rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </span>
+            <span className="text-[11px] font-bold leading-tight">Team</span>
           </button>
         </div>
       </section>

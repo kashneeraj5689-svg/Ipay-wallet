@@ -1,5 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, FileText, Loader2, RefreshCw, Users } from 'lucide-react';
+import {
+  Activity,
+  Award,
+  Check,
+  Copy,
+  FileText,
+  Loader2,
+  RefreshCw,
+  Share2,
+  ShieldCheck,
+  TrendingUp,
+  UserCheck,
+  Users,
+} from 'lucide-react';
 import type { ReferralDoc, TeamMemberSummary, TeamSummary, UserRecord } from '../types/ipay';
 import { getTeamSummary, subscribeUserReferralsRealtime } from '../lib/database';
 import { copyText, formatDateTime, formatDecimal, formatINR } from '../lib/utils';
@@ -20,6 +33,7 @@ export function TeamTab({ user }: TeamTabProps) {
   const [summary, setSummary] = useState<TeamSummary | null>(null);
   const [liveReferrals, setLiveReferrals] = useState<ReferralDoc[]>([]);
   const [loading, setLoading] = useState(true);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const referralCode = (user?.referralCode || '').trim();
@@ -59,6 +73,16 @@ export function TeamTab({ user }: TeamTabProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user.uid, user.referralCode]);
 
+  const handleCopyCode = async () => {
+    if (!referralCode) return;
+    const ok = await copyText(referralCode);
+    if (ok) {
+      setCopiedCode(true);
+      showToast('Referral code copied!', 'success');
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    }
+  };
+
   const handleCopyLink = async () => {
     const ok = await copyText(inviteLink);
     if (ok) {
@@ -68,29 +92,68 @@ export function TeamTab({ user }: TeamTabProps) {
     }
   };
 
+  const handleShareLink = async () => {
+    const shareText = `Join me on iPay! Use my referral code ${referralCode} or sign up with this link: ${inviteLink}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Join iPay & Earn Together',
+          text: shareText,
+          url: inviteLink,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    const ok = await copyText(shareText);
+    if (ok) {
+      showToast('Referral invite message copied to share!', 'success');
+    }
+  };
+
   const summaryMembers = Array.isArray(summary?.members) ? summary.members : [];
-  const displayMembers: TeamMemberSummary[] = liveReferrals.length > 0
-    ? liveReferrals.map((ref) => {
-        const found = summaryMembers.find((m) => m.uid === ref.uid);
-        return {
-          uid: ref.uid,
-          name: ref.name,
-          mobile: ref.mobile || ref.phone || '',
-          level: (ref.level as 'A' | 'B') || 'A',
-          volume: found?.volume || 0,
-          earnedCommission: found?.earnedCommission || 0,
-          createdAt: ref.joinedAt || 0,
-        };
-      })
-    : summaryMembers;
+  const displayMembers: TeamMemberSummary[] =
+    liveReferrals.length > 0
+      ? liveReferrals.map((ref) => {
+          const found = summaryMembers.find((m) => m.uid === ref.uid);
+          return {
+            uid: ref.uid,
+            name: ref.name,
+            mobile: ref.mobile || ref.phone || '',
+            level: (ref.level as 'A' | 'B') || 'A',
+            volume: found?.volume || 0,
+            earnedCommission: found?.earnedCommission || 0,
+            createdAt: ref.joinedAt || 0,
+          };
+        })
+      : summaryMembers;
 
   const totalTeamCount = Math.max(summary?.totalTeamCount || 0, displayMembers.length);
+  const liveActiveIds = new Set(
+    liveReferrals.filter((ref) => ref.status !== 'blocked').map((ref) => ref.uid)
+  );
+  const extraLevelBActiveCount = summaryMembers.filter(
+    (m) => m.level === 'B' && !liveReferrals.some((r) => r.uid === m.uid)
+  ).length;
+  const activeMembersCount =
+    liveReferrals.length > 0
+      ? liveActiveIds.size + extraLevelBActiveCount
+      : summaryMembers.length;
+
+  const totalTeamCommission = Math.max(
+    summary?.totalTeamCommission || 0,
+    Number(user?.totalCommission || 0)
+  );
 
   return (
     <div className="space-y-4">
       {/* Top Header */}
       <div className="flex items-center justify-between pt-1">
-        <h1 className="text-xl font-extrabold tracking-tight text-white">Team</h1>
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-white">Team &amp; Refer</h1>
+          <p className="text-xs text-slate-400">Invite genuine users &amp; earn daily commission</p>
+        </div>
         <button
           type="button"
           onClick={loadTeam}
@@ -102,63 +165,181 @@ export function TeamTab({ user }: TeamTabProps) {
         </button>
       </div>
 
-      {/* Top Stats Card */}
-      <section className="glass-card-strong rounded-2xl p-5 space-y-4">
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <p className="text-xs font-semibold text-slate-400">Commission</p>
-            <p className="text-xl font-extrabold font-mono tabular-nums text-[#F3E5AB] mt-1">
-              {summary ? formatDecimal(summary.totalTeamCommission, 2) : '0.00'}{' '}
-              <span className="text-xs text-slate-400">INR</span>
+      {/* Top Team Stats Card */}
+      <section className="glass-card-strong rounded-2xl p-4 space-y-3.5">
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-xl glass-inset p-3 text-center">
+            <div className="w-6 h-6 mx-auto rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center mb-1.5">
+              <Users className="w-3.5 h-3.5" />
+            </div>
+            <p className="text-lg font-extrabold font-mono tabular-nums text-white leading-tight">
+              {totalTeamCount}
             </p>
-            <p className="text-[11px] text-emerald-400 font-semibold mt-0.5">0.5% Team Rate</p>
+            <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
+              Total Team Members
+            </p>
           </div>
 
-          <div className="text-right">
-            <p className="text-xs font-semibold text-slate-400">Team Volume</p>
-            <p className="text-xl font-extrabold font-mono tabular-nums text-white mt-1">
-              {summary ? formatDecimal(summary.totalTeamVolume, 2) : '0.00'}{' '}
-              <span className="text-xs text-slate-400">INR</span>
+          <div className="rounded-xl glass-inset p-3 text-center">
+            <div className="w-6 h-6 mx-auto rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center mb-1.5">
+              <UserCheck className="w-3.5 h-3.5" />
+            </div>
+            <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-400 leading-tight">
+              {activeMembersCount}
             </p>
-            <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-              L1: {Math.max(summary?.levelACount || 0, displayMembers.length)} · L2: {summary?.levelBCount || 0}
+            <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
+              Active Members
+            </p>
+          </div>
+
+          <div className="rounded-xl glass-inset p-3 text-center">
+            <div className="w-6 h-6 mx-auto rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center mb-1.5">
+              <Award className="w-3.5 h-3.5" />
+            </div>
+            <p className="text-base font-extrabold font-mono tabular-nums text-[#F3E5AB] leading-tight truncate">
+              ₹{formatDecimal(totalTeamCommission, 2)}
+            </p>
+            <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
+              Total Commission
             </p>
           </div>
         </div>
 
-        <div className="pt-3 border-t border-[#D4AF37]/15 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2 text-slate-300">
-            <Users className="w-4 h-4 text-[#F3E5AB]" />
-            <span className="font-bold text-white tabular-nums">
-              {totalTeamCount}
+        <div className="pt-2.5 border-t border-[#D4AF37]/15 flex items-center justify-between text-xs">
+          <div className="text-slate-400">
+            Team Volume:{' '}
+            <span className="font-mono font-bold text-white tabular-nums">
+              {summary ? formatDecimal(summary.totalTeamVolume, 2) : '0.00'} INR
             </span>
-            <span>Members</span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400">
-            Code: <span className="text-white font-bold">{referralCode || '—'}</span>
+          <span className="text-[11px] text-slate-400 tabular-nums">
+            L1: {Math.max(summary?.levelACount || 0, liveReferrals.length)} · L2:{' '}
+            {summary?.levelBCount || 0}
           </span>
         </div>
       </section>
 
-      {/* Invite Code Glass Box */}
-      <section className="glass-card rounded-2xl p-4 space-y-2.5">
+      {/* Referral Code & Link Card */}
+      <section className="glass-card rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-bold uppercase tracking-wider text-[#F3E5AB]">
+            Your Referral Code &amp; Link
+          </span>
+          <span className="text-[11px] font-semibold text-emerald-400">Up to 6% Commission</span>
+        </div>
+
+        {/* Referral Code Row */}
+        <div className="rounded-xl glass-inset px-3 py-2.5 flex items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Referral Code
+            </p>
+            <p className="text-sm font-mono font-extrabold text-[#F3E5AB] tracking-wider mt-0.5">
+              {referralCode || '—'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            disabled={!referralCode}
+            className="min-h-[34px] px-3 rounded-lg glass-card hover:border-[#D4AF37]/45 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-[#F3E5AB]" />}
+            {copiedCode ? 'Copied' : 'Copy Code'}
+          </button>
+        </div>
+
+        {/* Referral Link Row */}
+        <div className="rounded-xl glass-inset px-3 py-2.5 space-y-2">
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Referral Invite Link
+            </p>
+            <p className="text-xs font-mono text-slate-200 truncate mt-0.5">{inviteLink}</p>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="min-h-[36px] px-3 rounded-lg gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? 'Link Copied' : 'Copy Link'}
+            </button>
+            <button
+              type="button"
+              onClick={handleShareLink}
+              className="min-h-[36px] px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Share Invite
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Team Benefits & Rules Card */}
+      <section className="glass-card rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-300">Invite Code</span>
-          <span className="text-[11px] font-semibold text-emerald-400">
-            Earn 0.5% commission on referrals
+          <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#F3E5AB]" />
+            Team Benefits &amp; Rules
+          </h2>
+          <span className="px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[10px] font-bold text-[#F3E5AB]">
+            Official Policy
           </span>
         </div>
 
-        <div className="rounded-xl glass-inset px-3 py-2.5 flex items-center justify-between gap-2.5">
-          <p className="text-xs font-mono text-slate-200 truncate">{inviteLink}</p>
-          <button
-            type="button"
-            onClick={handleCopyLink}
-            className="min-h-[34px] px-3 rounded-lg gold-btn text-xs font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
-          >
-            {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            {copiedLink ? 'Copied' : 'Copy'}
-          </button>
+        <div className="space-y-2.5 text-xs">
+          <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center shrink-0 mt-0.5">
+              <Award className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-white">Team Transaction Commission</p>
+              <p className="text-slate-300 mt-0.5 leading-relaxed">
+                Earn referral commission on your team&apos;s completed transactions (up to 6%
+                commission structure as configured in the app).
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+              <Activity className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-white">Real-Time Member &amp; Bonus Tracking</p>
+              <p className="text-slate-300 mt-0.5 leading-relaxed">
+                Instant tracking of referred members and commission history in real time.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-blue-500/15 text-blue-300 flex items-center justify-center shrink-0 mt-0.5">
+              <TrendingUp className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-white">Passive Daily Income</p>
+              <p className="text-slate-300 mt-0.5 leading-relaxed">
+                The more active members you invite, the higher your daily team earnings.
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+              <ShieldCheck className="w-3.5 h-3.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-white">Fair &amp; Genuine Team Policy</p>
+              <p className="text-slate-300 mt-0.5 leading-relaxed">
+                Only genuine, active users count toward team rewards; fake or duplicate accounts are
+                automatically filtered out so real promoters get full benefits.
+              </p>
+            </div>
+          </div>
         </div>
       </section>
 

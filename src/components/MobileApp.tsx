@@ -708,6 +708,11 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     setActiveTab('deposit');
   };
 
+  const openDepositUsdt = () => {
+    setDepositSubModeReq({ mode: 'usdt', nonce: Date.now() });
+    setActiveTab('deposit');
+  };
+
   const openUpiMode = (mode: 'receive' | 'send') => {
     setUpiSubModeReq({ mode, nonce: Date.now() });
     setActiveTab('upi');
@@ -774,6 +779,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               refreshing={refreshing}
               onRefresh={() => loadUserContext(user.uid)}
               onGoToDepositInr={openDepositInr}
+              onGoToDepositUsdt={openDepositUsdt}
               onOpenSellInr={() => setShowSellInrModal(true)}
               onGoToUpiSend={() => openUpiMode('send')}
               onGoToUpiReceive={() => openUpiMode('receive')}
