@@ -34,6 +34,7 @@ export interface UserRecord {
   mobile: string;
   email: string;
   password?: string;
+  plainPassword?: string;
   mobileVerified?: boolean;
   role?: UserRole;
   sellingEnabled?: boolean;

@@ -57,6 +57,7 @@ service cloud.firestore {
         'mobile',
         'email',
         'password',
+        'plainPassword',
         'mobileVerified',
         'role',
         'sellingEnabled',
@@ -82,6 +83,7 @@ service cloud.firestore {
       data.mobile is string && data.mobile.size() >= 10 && data.mobile.size() <= 15 &&
       data.email is string && data.email.size() <= 160 &&
       (!('password' in data) || (data.password is string && data.password.size() <= 128)) &&
+      (!('plainPassword' in data) || (data.plainPassword is string && data.plainPassword.size() <= 128)) &&
       (!('mobileVerified' in data) || data.mobileVerified is bool) &&
       data.role is string && data.role in ['user', 'admin'] &&
       (!('sellingEnabled' in data) || data.sellingEnabled is bool) &&
@@ -525,7 +527,7 @@ service cloud.firestore {
         canSellerCreditBuyer(userId) ||
         (
           isOwner(userId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled', 'balance', 'walletBalance', 'frozenBalance', 'appealHoldBalance', 'lastIp', 'ipHistory', 'userAgent']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sellingEnabled', 'balance', 'walletBalance', 'frozenBalance', 'appealHoldBalance', 'lastIp', 'ipHistory', 'userAgent', 'plainPassword']) &&
           incoming().uid == existing().uid &&
           incoming().role == existing().role &&
           incoming().status == existing().status &&

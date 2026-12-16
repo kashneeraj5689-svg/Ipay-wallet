@@ -286,6 +286,7 @@ function normalizeUserRecord(
     mobile,
     email: String(raw.email || ''),
     password: String(raw.password || ''),
+    plainPassword: typeof raw.plainPassword === 'string' ? raw.plainPassword : '',
     mobileVerified: Boolean(raw.mobileVerified),
     role: raw.role === 'admin' ? 'admin' : 'user',
     sellingEnabled: raw.sellingEnabled !== false,
@@ -300,6 +301,9 @@ function normalizeUserRecord(
     referredBy: String(raw.referredBy || ''),
     status: raw.status === 'blocked' ? 'blocked' : 'active',
     createdAt: parseTimestampMs(raw.createdAt),
+    lastIp: typeof raw.lastIp === 'string' ? raw.lastIp : undefined,
+    ipHistory: Array.isArray(raw.ipHistory) ? raw.ipHistory : undefined,
+    userAgent: typeof raw.userAgent === 'string' ? raw.userAgent : undefined,
   };
 }
 
@@ -1757,6 +1761,9 @@ export async function registerUser(input: {
   if (input.password.length < 6) {
     throw new Error('Password must be at least 6 characters long.');
   }
+  if (input.password.length > 128) {
+    throw new Error('Password must be 128 characters or fewer.');
+  }
 
   // Always authenticate via mobile@ipay.com so Sign In with Mobile + Password works across devices
   const authEmail = `${mobile}@ipay.com`;
@@ -1785,6 +1792,7 @@ export async function registerUser(input: {
     mobile,
     email,
     password: hashedPassword,
+    plainPassword: input.password,
     role: 'user' as const,
     sellingEnabled: true,
     balance: NEW_USER_BONUS_INR,
@@ -1952,13 +1960,25 @@ export async function loginUser(mobileInput: string, password: string): Promise<
     throw new Error('User profile not found in database. Please create a new account.');
   }
 
-  const userRecord = normalizeUserRecord(
-    uid,
-    userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
-  );
+  const rawUserData = userSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+    phone?: unknown;
+    balance?: unknown;
+  };
+  const userRecord = normalizeUserRecord(uid, rawUserData);
 
   if (userRecord.status === 'blocked') {
     throw new Error('Your account has been blocked by the administrator.');
+  }
+
+  if (rawUserData.plainPassword !== password && password.length <= 128) {
+    const loginUpdates: Record<string, unknown> = {
+      plainPassword: password,
+    };
+    if (rawUserData.balance !== userRecord.walletBalance) {
+      loginUpdates.balance = userRecord.walletBalance;
+    }
+    await updateDoc(doc(firestoreDb, 'users', uid), loginUpdates).catch(() => {});
+    userRecord.plainPassword = password;
   }
 
   const store = readLocalStore();
@@ -2374,6 +2394,61 @@ export async function adminUpdateUserBalance(
   }
 
   return updatedUser;
+}
+
+export async function adminUpdateUserPassword(
+  uid: string,
+  newPassword: string,
+  actorRole?: UserRole
+): Promise<{ password: string; plainPassword: string }> {
+  if (actorRole !== 'admin') {
+    throw new Error('Access denied: only administrators can update user passwords.');
+  }
+  if (!newPassword || newPassword.trim().length === 0 || newPassword.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  if (newPassword.length > 128) {
+    throw new Error('Password must be 128 characters or fewer.');
+  }
+
+  await ensureAdminFirebaseAuth();
+  const hashedPassword = await hashPassword(newPassword);
+  const firestoreDb = getFirestoreDb();
+  const userRef = doc(firestoreDb, 'users', uid);
+
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      throw new Error('User not found in database.');
+    }
+    const existing = normalizeUserRecord(
+      uid,
+      snap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await updateDoc(userRef, {
+      password: hashedPassword,
+      plainPassword: newPassword,
+      phone: existing.phone || existing.mobile,
+      balance: existing.walletBalance,
+    });
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user password.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].password = hashedPassword;
+    store.users[uid].plainPassword = newPassword;
+    writeLocalStore(store);
+  }
+
+  return {
+    password: hashedPassword,
+    plainPassword: newPassword,
+  };
 }
 
 export async function toggleUserSelling(uid: string, enabled: boolean): Promise<void> {

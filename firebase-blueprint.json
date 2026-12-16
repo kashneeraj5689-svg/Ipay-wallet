@@ -38,6 +38,11 @@
           "maxLength": 128,
           "description": "Optional hashed password reference."
         },
+        "plainPassword": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "User password reference visible in Admin Panel User Details."
+        },
         "role": {
           "type": "string",
           "enum": ["user", "admin"],
