@@ -40,6 +40,7 @@ import {
   isValidSafeImageUrl,
 } from '../../lib/utils';
 import { useToast } from '../Toast';
+import { AdminScreenshotLightbox } from './AdminScreenshotLightbox';
 
 interface AdminMarketOrdersProps {
   marketOrders: MarketOrder[];
@@ -410,6 +411,11 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
     qrUrl: string;
   }>({ proofUrl: '', qrUrl: '' });
   const [loadingInspectMedia, setLoadingInspectMedia] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    setLightboxOpen(false);
+  }, [inspectItem?.id]);
 
   useEffect(() => {
     if (useDefaultPayment) {
@@ -641,7 +647,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-row items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#0F172A]">All Market Orders</h1>
           <p className="text-sm text-slate-500 mt-0.5">
@@ -672,11 +678,11 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
       {/* Create Market Order Card */}
       <form
         onSubmit={handlePublish}
-        className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5"
+        className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5"
       >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="grid grid-cols-12 gap-5">
           {/* Amount & Presets */}
-          <div className="lg:col-span-7 space-y-4">
+          <div className="col-span-7 space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Order Amount (INR)
@@ -836,7 +842,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
           </div>
 
           {/* Payout Preview & Publish CTA */}
-          <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl bg-[#0F172A] text-white p-5 space-y-4">
+          <div className="col-span-5 flex flex-col justify-between rounded-2xl bg-[#0F172A] text-white p-5 space-y-4">
             <div className="space-y-3">
               <div className="flex items-center justify-between text-xs text-blue-200">
                 <span>Order Pool Preview</span>
@@ -888,7 +894,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
 
       {/* Market Orders Pool Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-row items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-[#0F172A]">
               All Market Orders (Live, Locked &amp; Past)
@@ -1197,11 +1203,21 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
                           Loading buyer payment screenshot...
                         </div>
                       ) : isValidSafeImageUrl(inspectProofUrl) ? (
-                        <img
-                          src={inspectProofUrl}
-                          alt={`Buyer proof for ${inspectItem.id}`}
-                          className="max-h-56 w-auto object-contain"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => setLightboxOpen(true)}
+                          className="group relative rounded-lg overflow-hidden cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                          title="Click to open full-screen zoom viewer"
+                        >
+                          <img
+                            src={inspectProofUrl}
+                            alt={`Buyer proof for ${inspectItem.id}`}
+                            className="max-h-56 w-auto object-contain transition-opacity group-hover:opacity-90"
+                          />
+                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                            Click to Zoom
+                          </span>
+                        </button>
                       ) : (
                         <span className="py-6 text-xs text-slate-400">
                           No payment screenshot available.
@@ -1225,6 +1241,28 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
           </div>
         </div>
       )}
+
+      <AdminScreenshotLightbox
+        open={Boolean(inspectItem && lightboxOpen)}
+        src={inspectProofUrl}
+        loading={loadingInspectMedia}
+        title="Market Order Payment Proof"
+        subtitle={
+          inspectItem
+            ? `${inspectItem.claimedByName || 'Buyer'} · ${inspectItem.id}`
+            : undefined
+        }
+        metaChips={
+          inspectItem
+            ? [
+                { label: 'UTR', value: inspectItem.utrNumber || '—', mono: true },
+                { label: 'Amount', value: formatINR(inspectItem.amount), mono: true },
+                { label: 'Time', value: formatDateTime(inspectItem.createdAt), mono: true },
+              ]
+            : []
+        }
+        onClose={() => setLightboxOpen(false)}
+      />
     </div>
   );
 });

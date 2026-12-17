@@ -30,6 +30,7 @@ import {
 import { copyText, formatDateTime, formatINR, isValidSafeImageUrl } from '../../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from '../StatusBadge';
 import { useToast } from '../Toast';
+import { AdminScreenshotLightbox } from './AdminScreenshotLightbox';
 
 interface AdminOrdersProps {
   orders: OrderRecord[];
@@ -389,9 +390,14 @@ export const AdminOrders = memo(function AdminOrders({
   const [inspectOrder, setInspectOrder] = useState<OrderRecord | null>(null);
   const [lazyProofUrl, setLazyProofUrl] = useState('');
   const [loadingProof, setLoadingProof] = useState(false);
+  const [inspectLightboxOpen, setInspectLightboxOpen] = useState(false);
   const [userQrModal, setUserQrModal] = useState<QrModalPayload | null>(null);
 
   const activeMediaOrder = proofOrder || inspectOrder;
+
+  useEffect(() => {
+    setInspectLightboxOpen(false);
+  }, [inspectOrder?.orderId]);
 
   useEffect(() => {
     setLazyProofUrl('');
@@ -553,7 +559,7 @@ export const AdminOrders = memo(function AdminOrders({
       </div>
 
       {/* Filters & Search */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-row items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex flex-wrap p-1 bg-slate-100 rounded-xl">
             {(
@@ -601,7 +607,7 @@ export const AdminOrders = memo(function AdminOrders({
           </div>
         </div>
 
-        <div className="relative w-full lg:w-72">
+        <div className="relative w-72 shrink-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -894,9 +900,20 @@ export const AdminOrders = memo(function AdminOrders({
 
               {(inspectOrder.hasProof || isValidSafeImageUrl(resolvedProofUrl) || loadingProof) && (
                 <div className="space-y-2">
-                  <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
-                    Submitted Proof Screenshot
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
+                      Submitted Proof Screenshot
+                    </p>
+                    {isValidSafeImageUrl(resolvedProofUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => setInspectLightboxOpen(true)}
+                        className="text-[11px] font-semibold text-[#1E40AF] hover:underline cursor-pointer"
+                      >
+                        Full Screen / Zoom
+                      </button>
+                    )}
+                  </div>
                   <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
                     {loadingProof ? (
                       <div className="py-10 flex items-center gap-2 text-xs text-slate-500">
@@ -904,11 +921,21 @@ export const AdminOrders = memo(function AdminOrders({
                         Loading proof screenshot...
                       </div>
                     ) : isValidSafeImageUrl(resolvedProofUrl) ? (
-                      <img
-                        src={resolvedProofUrl}
-                        alt={`Proof for ${inspectOrder.orderId}`}
-                        className="max-h-[45vh] w-auto object-contain rounded-lg"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setInspectLightboxOpen(true)}
+                        className="group relative rounded-lg overflow-hidden cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                        title="Click to open full-screen zoom viewer"
+                      >
+                        <img
+                          src={resolvedProofUrl}
+                          alt={`Proof for ${inspectOrder.orderId}`}
+                          className="max-h-[45vh] w-auto object-contain rounded-lg transition-opacity group-hover:opacity-90"
+                        />
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                          Click to Zoom
+                        </span>
+                      </button>
                     ) : (
                       <p className="py-6 text-xs text-slate-400">
                         No proof screenshot available.
@@ -958,82 +985,75 @@ export const AdminOrders = memo(function AdminOrders({
         </div>
       )}
 
-      {/* Payment Screenshot Modal */}
-      {proofOrder && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-[#0F172A]">Payment Screenshot Proof</h3>
-                  {proofOrder.isLateSubmission && <LateSubmissionBadge />}
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {proofOrder.userName} · UTR{' '}
-                  <span className="font-mono font-semibold text-[#0F172A]">
-                    {proofOrder.utrNumber}
-                  </span>{' '}
-                  · {formatINR(proofOrder.amount)}
-                </p>
-              </div>
+      {/* Full-Screen Payment Screenshot Lightbox */}
+      <AdminScreenshotLightbox
+        open={Boolean(proofOrder || (inspectOrder && inspectLightboxOpen))}
+        src={resolvedProofUrl}
+        loading={loadingProof}
+        title={
+          (proofOrder || inspectOrder)?.isLateSubmission
+            ? 'Payment Screenshot Proof (Late Submission)'
+            : 'Payment Screenshot Proof'
+        }
+        subtitle={
+          proofOrder || inspectOrder
+            ? `${(proofOrder || inspectOrder)!.userName} · ${(proofOrder || inspectOrder)!.orderId}`
+            : undefined
+        }
+        metaChips={
+          proofOrder || inspectOrder
+            ? [
+                {
+                  label: 'UTR',
+                  value: (proofOrder || inspectOrder)!.utrNumber || '—',
+                  mono: true,
+                },
+                {
+                  label: 'Amount',
+                  value: formatINR((proofOrder || inspectOrder)!.amount),
+                  mono: true,
+                },
+                {
+                  label: 'Time',
+                  value: formatDateTime((proofOrder || inspectOrder)!.createdAt),
+                  mono: true,
+                },
+              ]
+            : []
+        }
+        onClose={() => {
+          setInspectLightboxOpen(false);
+          setProofOrder(null);
+        }}
+        footerActions={
+          proofOrder && isActionableStatus(proofOrder.status) ? (
+            <>
               <button
                 type="button"
-                onClick={() => setProofOrder(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
-                aria-label="Close proof modal"
+                disabled={processingId !== null}
+                onClick={async () => {
+                  await handleReject(proofOrder);
+                  setProofOrder(null);
+                }}
+                className="min-h-[38px] px-4 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-400/40 disabled:opacity-50 text-red-200 text-xs font-semibold cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Reject Order
               </button>
-            </div>
-
-            <div className="p-4 bg-[#F8FAFC] flex items-center justify-center">
-              {loadingProof ? (
-                <div className="py-12 flex items-center gap-2 text-xs text-slate-500">
-                  <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
-                  Loading payment screenshot...
-                </div>
-              ) : isValidSafeImageUrl(resolvedProofUrl) ? (
-                <img
-                  src={resolvedProofUrl}
-                  alt={`Payment proof for ${proofOrder.orderId}`}
-                  className="max-h-[65vh] w-auto object-contain rounded-xl border border-slate-200 bg-white"
-                />
-              ) : (
-                <div className="py-12 text-xs text-slate-400">
-                  No screenshot available for this order.
-                </div>
-              )}
-            </div>
-
-            {isActionableStatus(proofOrder.status) && (
-              <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white">
-                <button
-                  type="button"
-                  disabled={processingId !== null}
-                  onClick={async () => {
-                    await handleReject(proofOrder);
-                    setProofOrder(null);
-                  }}
-                  className="min-h-[40px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold cursor-pointer"
-                >
-                  Reject Order
-                </button>
-                <button
-                  type="button"
-                  disabled={processingId !== null}
-                  onClick={async () => {
-                    await handleApprove(proofOrder);
-                    setProofOrder(null);
-                  }}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
-                >
-                  Approve &amp; Credit {formatINR(proofOrder.totalPayout)}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+              <button
+                type="button"
+                disabled={processingId !== null}
+                onClick={async () => {
+                  await handleApprove(proofOrder);
+                  setProofOrder(null);
+                }}
+                className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+              >
+                Approve &amp; Credit {formatINR(proofOrder.totalPayout)}
+              </button>
+            </>
+          ) : undefined
+        }
+      />
 
       {/* User Payout QR Modal for SELL / Withdraw Orders */}
       {userQrModal && (

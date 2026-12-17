@@ -19,6 +19,7 @@ import {
   isValidSafeVideoUrl,
 } from '../../lib/utils';
 import { useToast } from '../Toast';
+import { AdminScreenshotLightbox } from './AdminScreenshotLightbox';
 
 interface AdminAppealsProps {
   appeals: AppealRecord[];
@@ -133,8 +134,13 @@ export const AdminAppeals = memo(function AdminAppeals({
     videoProofUrl: '',
   });
   const [loadingMedia, setLoadingMedia] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [resolutionNote, setResolutionNote] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLightboxOpen(false);
+  }, [selectedAppeal?.id]);
 
   useEffect(() => {
     setLazyMedia({ screenshotUrl: '', videoProofUrl: '' });
@@ -232,7 +238,7 @@ export const AdminAppeals = memo(function AdminAppeals({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-row items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#0F172A]">Appeals &amp; Disputes Center</h1>
           <p className="text-sm text-slate-500 mt-0.5">
@@ -247,7 +253,7 @@ export const AdminAppeals = memo(function AdminAppeals({
       </div>
 
       {/* Filters & Search */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-row items-center justify-between gap-3">
         <div className="inline-flex flex-wrap p-1 bg-slate-100 rounded-xl">
           {(
             [
@@ -272,7 +278,7 @@ export const AdminAppeals = memo(function AdminAppeals({
           ))}
         </div>
 
-        <div className="relative w-full lg:w-72">
+        <div className="relative w-72 shrink-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -448,9 +454,20 @@ export const AdminAppeals = memo(function AdminAppeals({
               {/* Evidence Media Grid: Screenshot + Video Player */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
-                    <ImageIcon className="w-4 h-4 text-[#1E40AF]" />
-                    <span>Payment Screenshot Proof</span>
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0F172A]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ImageIcon className="w-4 h-4 text-[#1E40AF]" />
+                      <span>Payment Screenshot Proof</span>
+                    </span>
+                    {isValidSafeImageUrl(modalScreenshotUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxOpen(true)}
+                        className="text-[11px] font-semibold text-[#1E40AF] hover:underline cursor-pointer"
+                      >
+                        Full Screen / Zoom
+                      </button>
+                    )}
                   </div>
                   {loadingMedia && !modalScreenshotUrl ? (
                     <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
@@ -458,12 +475,22 @@ export const AdminAppeals = memo(function AdminAppeals({
                       Loading screenshot...
                     </div>
                   ) : isValidSafeImageUrl(modalScreenshotUrl) ? (
-                    <img
-                      src={modalScreenshotUrl}
-                      alt="Disputed payment proof"
-                      referrerPolicy="no-referrer"
-                      className="w-full max-h-72 object-contain rounded-lg border border-slate-200 bg-[#F8FAFC]"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setLightboxOpen(true)}
+                      className="group relative w-full flex items-center justify-center rounded-lg overflow-hidden cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                      title="Click to open full-screen zoom viewer"
+                    >
+                      <img
+                        src={modalScreenshotUrl}
+                        alt="Disputed payment proof"
+                        referrerPolicy="no-referrer"
+                        className="w-full max-h-72 object-contain rounded-lg border border-slate-200 bg-[#F8FAFC] transition-opacity group-hover:opacity-90"
+                      />
+                      <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                        Click to Zoom
+                      </span>
+                    </button>
                   ) : (
                     <div className="py-10 text-center text-xs text-slate-400">
                       No valid screenshot URL attached
@@ -556,6 +583,32 @@ export const AdminAppeals = memo(function AdminAppeals({
           </div>
         </div>
       )}
+
+      <AdminScreenshotLightbox
+        open={Boolean(selectedAppeal && lightboxOpen)}
+        src={modalScreenshotUrl}
+        loading={loadingMedia}
+        title="Appeal Dispute Payment Screenshot"
+        subtitle={
+          selectedAppeal
+            ? `${selectedAppeal.id} · Order ${selectedAppeal.orderId}`
+            : undefined
+        }
+        metaChips={
+          selectedAppeal
+            ? [
+                { label: 'UTR', value: selectedAppeal.utrNumber || '—', mono: true },
+                { label: 'Amount', value: formatINR(selectedAppeal.amount), mono: true },
+                {
+                  label: 'Paid At',
+                  value: formatDateTime(selectedAppeal.paymentSubmittedAt),
+                  mono: true,
+                },
+              ]
+            : []
+        }
+        onClose={() => setLightboxOpen(false)}
+      />
     </div>
   );
 });

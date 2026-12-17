@@ -559,7 +559,7 @@ export const AdminUsers = memo(function AdminUsers({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-row items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-[#0F172A]">
             Users &amp; Bank Accounts Directory
@@ -569,7 +569,7 @@ export const AdminUsers = memo(function AdminUsers({
           </p>
         </div>
 
-        <div className="relative w-full sm:w-80">
+        <div className="relative w-80 shrink-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
