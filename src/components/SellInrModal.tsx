@@ -216,7 +216,7 @@ export function SellInrModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sell-inr-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 animate-in fade-in duration-200"
     >
       <div className="relative w-full max-w-md rounded-3xl bg-gradient-to-b from-[#1E1912] via-[#14120E] to-[#0D0B08] border border-[#D4AF37]/35 p-6 shadow-[0_25px_60px_rgba(0,0,0,0.8)] space-y-5">
         {/* Close Button */}

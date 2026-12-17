@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -48,7 +48,193 @@ const FILTERS: { id: OrderFilterOption; label: string }[] = [
   { id: 'expired', label: 'Failed / Expired' },
 ];
 
-export function OrdersTab({
+interface OrderHistoryCardProps {
+  order: OrderRecord;
+  isSellerCancellable: boolean;
+  isCancelling: boolean;
+  isReleasing: boolean;
+  onSelectOrder: (order: OrderRecord) => void;
+  onSubmitLateProof: (order: OrderRecord) => void;
+  onOpenExpiredAppeal?: (order: OrderRecord) => void;
+  onOpenVerifyReleaseForOrder?: (order: OrderRecord) => void;
+  onReleaseEscrowForOrder: (order: OrderRecord) => void;
+  onOpenAppealForOrder: (order: OrderRecord) => void;
+  onCancelSellOrder: (order: OrderRecord) => void;
+}
+
+const OrderHistoryCard = memo(function OrderHistoryCard({
+  order,
+  isSellerCancellable,
+  isCancelling,
+  isReleasing,
+  onSelectOrder,
+  onSubmitLateProof,
+  onOpenExpiredAppeal,
+  onOpenVerifyReleaseForOrder,
+  onReleaseEscrowForOrder,
+  onOpenAppealForOrder,
+  onCancelSellOrder,
+}: OrderHistoryCardProps) {
+  const isSellType = order.type === 'SELL' || order.type === 'sell_inr';
+  const isSellerVerifying =
+    isSellType && order.status === 'payment_submitted' && Boolean(order.marketOrderId);
+  const isBuyerWaitingRelease =
+    order.type === 'BUY' && order.status === 'payment_submitted' && Boolean(order.marketOrderId);
+
+  return (
+    <div className="w-full glass-card hover:border-[#D4AF37]/40 rounded-2xl overflow-hidden transition-colors">
+      <button
+        type="button"
+        onClick={() => onSelectOrder(order)}
+        className="w-full p-4 text-left cursor-pointer"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                order.type === 'BUY'
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-[#D4AF37]/15 text-[#F3E5AB]'
+              }`}
+            >
+              {order.type === 'BUY' ? (
+                <ArrowDownLeft className="w-5 h-5" />
+              ) : (
+                <ArrowUpRight className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-sm font-bold text-white">
+                  {order.type === 'BUY' ? 'Buy INR' : 'Sell / Payout'}
+                </span>
+                <StatusBadge status={order.status} appealStatus={order.appealStatus} />
+                {order.isLateSubmission && <LateSubmissionBadge />}
+              </div>
+              <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
+                ID: {order.orderId}
+              </p>
+            </div>
+          </div>
+
+          <div className="text-right shrink-0">
+            <p className="text-base font-extrabold font-mono text-white tabular-nums">
+              {formatINR(order.amount)}
+            </p>
+            {order.type === 'BUY' && (
+              <p className="text-xs font-semibold text-emerald-400 font-mono tabular-nums">
+                +{formatINR(order.commissionAmount)} ({order.commissionRate}%)
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3 pt-2.5 border-t border-[#D4AF37]/15 flex items-center justify-between text-[11px] text-slate-400 gap-2">
+          <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
+          {order.appealStatus === 'pending' || order.status === 'under_appeal' ? (
+            <span className="text-amber-300 font-semibold flex items-center gap-1">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+              Appeal Under Review
+            </span>
+          ) : order.utrNumber ? (
+            <span className="font-mono text-slate-200 truncate">UTR: {order.utrNumber}</span>
+          ) : order.status === 'expired' ? (
+            <span className="text-rose-400 font-semibold">10-min timer expired</span>
+          ) : isSellType && order.status === 'pending' && order.isEscrowHeld ? (
+            <span className="text-[#F3E5AB] font-semibold">Live in Market Pool</span>
+          ) : isSellType &&
+            (order.status === 'rejected' || order.status === 'cancelled') &&
+            order.isEscrowHeld ? (
+            <span className="text-emerald-400 font-semibold">Refunded to Wallet</span>
+          ) : (
+            <span>Tap to view details</span>
+          )}
+        </div>
+      </button>
+
+      {isSellerCancellable && (
+        <div className="px-4 pb-3.5 pt-0">
+          <button
+            type="button"
+            disabled={isCancelling}
+            onClick={() => onCancelSellOrder(order)}
+            className="w-full min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 disabled:opacity-60 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <XCircle className="w-3.5 h-3.5" />
+            {isCancelling ? 'Cancelling & Refunding...' : 'Cancel Order & Refund Balance'}
+          </button>
+        </div>
+      )}
+
+      {isSellerVerifying && (
+        <div className="px-4 pb-3.5 pt-0 flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={isReleasing}
+            onClick={() =>
+              onOpenVerifyReleaseForOrder
+                ? onOpenVerifyReleaseForOrder(order)
+                : onReleaseEscrowForOrder(order)
+            }
+            className="flex-1 min-h-[40px] px-3 rounded-full gold-btn disabled:opacity-60 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            {isReleasing ? 'Releasing...' : 'Verify & Release'}
+          </button>
+          <button
+            type="button"
+            disabled={isReleasing}
+            onClick={() => onOpenAppealForOrder(order)}
+            className="min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Dispute
+          </button>
+        </div>
+      )}
+
+      {isBuyerWaitingRelease && (
+        <div className="px-4 pb-3.5 pt-0">
+          <button
+            type="button"
+            onClick={() => onOpenAppealForOrder(order)}
+            className="w-full min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Raise Dispute
+          </button>
+        </div>
+      )}
+
+      {order.status === 'expired' && order.appealStatus !== 'pending' && (
+        <div className="px-4 pb-3.5 pt-0">
+          <button
+            type="button"
+            onClick={() =>
+              onOpenExpiredAppeal ? onOpenExpiredAppeal(order) : onSubmitLateProof(order)
+            }
+            className="w-full min-h-[42px] px-3.5 rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Appeal Order
+          </button>
+        </div>
+      )}
+
+      {(order.appealStatus === 'pending' ||
+        (order.status === 'under_appeal' && !isSellerVerifying && !isBuyerWaitingRelease)) && (
+        <div className="px-4 pb-3.5 pt-0">
+          <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5">
+            <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+            Appeal Under Review (Held &amp; Investigating)
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const OrdersTab = memo(function OrdersTab({
   orders = [],
   activeMarketOrderIds,
   refreshing,
@@ -74,24 +260,29 @@ export function OrdersTab({
     }
   }, [initialFilterRequest]);
 
-  const safeOrders = Array.isArray(orders) ? orders : [];
+  const safeOrders = useMemo(() => (Array.isArray(orders) ? orders : []), [orders]);
 
-  const filtered =
-    filter === 'all'
-      ? safeOrders
-      : filter === 'approved'
-        ? safeOrders.filter((order) => order.status === 'approved' || order.status === 'completed')
-        : filter === 'under_appeal'
-          ? safeOrders.filter(
-              (order) => order.status === 'under_appeal' || order.appealStatus === 'pending'
-            )
-          : safeOrders.filter((order) => order.status === filter);
+  const { filtered, expiredCount, actionCount, appealCount } = useMemo(() => {
+    const filteredList =
+      filter === 'all'
+        ? safeOrders
+        : filter === 'approved'
+          ? safeOrders.filter((order) => order.status === 'approved' || order.status === 'completed')
+          : filter === 'under_appeal'
+            ? safeOrders.filter(
+                (order) => order.status === 'under_appeal' || order.appealStatus === 'pending'
+              )
+            : safeOrders.filter((order) => order.status === filter);
 
-  const expiredCount = safeOrders.filter((o) => o.status === 'expired').length;
-  const actionCount = safeOrders.filter((o) => o.status === 'payment_submitted').length;
-  const appealCount = safeOrders.filter(
-    (o) => o.status === 'under_appeal' || o.appealStatus === 'pending'
-  ).length;
+    return {
+      filtered: filteredList,
+      expiredCount: safeOrders.filter((o) => o.status === 'expired').length,
+      actionCount: safeOrders.filter((o) => o.status === 'payment_submitted').length,
+      appealCount: safeOrders.filter(
+        (o) => o.status === 'under_appeal' || o.appealStatus === 'pending'
+      ).length,
+    };
+  }, [safeOrders, filter]);
 
   return (
     <div className="space-y-4">
@@ -170,188 +361,33 @@ export function OrdersTab({
         <div className="space-y-2.5">
           {filtered.map((order) => {
             const isSellType = order.type === 'SELL' || order.type === 'sell_inr';
-            const isSellerVerifying =
-              isSellType &&
-              order.status === 'payment_submitted' &&
-              Boolean(order.marketOrderId);
-            const isBuyerWaitingRelease =
-              order.type === 'BUY' &&
-              order.status === 'payment_submitted' &&
-              Boolean(order.marketOrderId);
-            const isReleasing = Boolean(
-              order.marketOrderId && releasingOrderId === order.marketOrderId
-            );
             const isSellerCancellable =
               isSellType &&
               order.status === 'pending' &&
               Boolean(order.marketOrderId && activeMarketOrderIds.has(order.marketOrderId));
-            const isCancelling = Boolean(
-              order.marketOrderId && cancellingOrderId === order.marketOrderId
-            );
-
             return (
-              <div
+              <OrderHistoryCard
                 key={order.orderId}
-                className="w-full glass-card hover:border-[#D4AF37]/40 rounded-2xl overflow-hidden transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectOrder(order)}
-                  className="w-full p-4 text-left cursor-pointer"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                          order.type === 'BUY'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-[#D4AF37]/15 text-[#F3E5AB]'
-                        }`}
-                      >
-                        {order.type === 'BUY' ? (
-                          <ArrowDownLeft className="w-5 h-5" />
-                        ) : (
-                          <ArrowUpRight className="w-5 h-5" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-sm font-bold text-white">
-                            {order.type === 'BUY' ? 'Buy INR' : 'Sell / Payout'}
-                          </span>
-                          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
-                          {order.isLateSubmission && <LateSubmissionBadge />}
-                        </div>
-                        <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
-                          ID: {order.orderId}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <p className="text-base font-extrabold font-mono text-white tabular-nums">
-                        {formatINR(order.amount)}
-                      </p>
-                      {order.type === 'BUY' && (
-                        <p className="text-xs font-semibold text-emerald-400 font-mono tabular-nums">
-                          +{formatINR(order.commissionAmount)} ({order.commissionRate}%)
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-3 pt-2.5 border-t border-[#D4AF37]/15 flex items-center justify-between text-[11px] text-slate-400 gap-2">
-                    <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
-                    {order.appealStatus === 'pending' || order.status === 'under_appeal' ? (
-                      <span className="text-amber-300 font-semibold flex items-center gap-1">
-                        <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                        Appeal Under Review
-                      </span>
-                    ) : order.utrNumber ? (
-                      <span className="font-mono text-slate-200 truncate">
-                        UTR: {order.utrNumber}
-                      </span>
-                    ) : order.status === 'expired' ? (
-                      <span className="text-rose-400 font-semibold">10-min timer expired</span>
-                    ) : isSellType && order.status === 'pending' && order.isEscrowHeld ? (
-                      <span className="text-[#F3E5AB] font-semibold">Live in Market Pool</span>
-                    ) : isSellType &&
-                      (order.status === 'rejected' || order.status === 'cancelled') &&
-                      order.isEscrowHeld ? (
-                      <span className="text-emerald-400 font-semibold">Refunded to Wallet</span>
-                    ) : (
-                      <span>Tap to view details</span>
-                    )}
-                  </div>
-                </button>
-
-                {isSellerCancellable && (
-                  <div className="px-4 pb-3.5 pt-0">
-                    <button
-                      type="button"
-                      disabled={isCancelling}
-                      onClick={() => onCancelSellOrder(order)}
-                      className="w-full min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 disabled:opacity-60 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      {isCancelling ? 'Cancelling & Refunding...' : 'Cancel Order & Refund Balance'}
-                    </button>
-                  </div>
+                order={order}
+                isSellerCancellable={isSellerCancellable}
+                isCancelling={Boolean(
+                  order.marketOrderId && cancellingOrderId === order.marketOrderId
                 )}
-
-                {isSellerVerifying && (
-                  <div className="px-4 pb-3.5 pt-0 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={isReleasing}
-                      onClick={() =>
-                        onOpenVerifyReleaseForOrder
-                          ? onOpenVerifyReleaseForOrder(order)
-                          : onReleaseEscrowForOrder(order)
-                      }
-                      className="flex-1 min-h-[40px] px-3 rounded-full gold-btn disabled:opacity-60 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      {isReleasing ? 'Releasing...' : 'Verify & Release'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isReleasing}
-                      onClick={() => onOpenAppealForOrder(order)}
-                      className="min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      Dispute
-                    </button>
-                  </div>
+                isReleasing={Boolean(
+                  order.marketOrderId && releasingOrderId === order.marketOrderId
                 )}
-
-                {isBuyerWaitingRelease && (
-                  <div className="px-4 pb-3.5 pt-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpenAppealForOrder(order)}
-                      className="w-full min-h-[40px] px-3 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      Raise Dispute
-                    </button>
-                  </div>
-                )}
-
-                {order.status === 'expired' && order.appealStatus !== 'pending' && (
-                  <div className="px-4 pb-3.5 pt-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenExpiredAppeal
-                          ? onOpenExpiredAppeal(order)
-                          : onSubmitLateProof(order)
-                      }
-                      className="w-full min-h-[42px] px-3.5 rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                    >
-                      <ShieldAlert className="w-3.5 h-3.5" />
-                      Appeal Order
-                    </button>
-                  </div>
-                )}
-
-                {(order.appealStatus === 'pending' ||
-                  (order.status === 'under_appeal' &&
-                    !isSellerVerifying &&
-                    !isBuyerWaitingRelease)) && (
-                  <div className="px-4 pb-3.5 pt-0">
-                    <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5">
-                      <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
-                      Appeal Under Review (Held & Investigating)
-                    </div>
-                  </div>
-                )}
-              </div>
+                onSelectOrder={onSelectOrder}
+                onSubmitLateProof={onSubmitLateProof}
+                onOpenExpiredAppeal={onOpenExpiredAppeal}
+                onOpenVerifyReleaseForOrder={onOpenVerifyReleaseForOrder}
+                onReleaseEscrowForOrder={onReleaseEscrowForOrder}
+                onOpenAppealForOrder={onOpenAppealForOrder}
+                onCancelSellOrder={onCancelSellOrder}
+              />
             );
           })}
         </div>
       )}
     </div>
   );
-}
+});

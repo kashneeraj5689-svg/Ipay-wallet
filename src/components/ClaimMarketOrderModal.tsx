@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Copy,
   Check,
-  Clock,
   Upload,
   QrCode,
   Loader2,
@@ -38,6 +37,10 @@ import {
   isValidSafeImageUrl,
 } from '../lib/utils';
 import { useToast } from './Toast';
+import {
+  LockedOrderCountdownBanner,
+  LockedOrderCountdownPill,
+} from './CountdownTimer';
 
 interface ClaimMarketOrderModalProps {
   order: MarketOrder;
@@ -148,49 +151,23 @@ export function ClaimMarketOrderModal({
     if (order.lockedAt && order.lockedAt > 0) return Number(order.lockedAt) + CLAIM_EXPIRY_MS;
     return Number(order.claimedAt || order.createdAt || fallbackClaimedAtRef.current) + CLAIM_EXPIRY_MS;
   }, [order.expiresAt, order.lockedAt, order.claimedAt, order.createdAt]);
-  const [secondsLeft, setSecondsLeft] = useState(() =>
-    Math.max(0, Math.floor((deadline - Date.now()) / 1000))
-  );
 
-  useEffect(() => {
-    const triggerExpiry = () => {
-      if (hasExpiredRef.current) return;
-      hasExpiredRef.current = true;
-      expireClaimedMarketOrder(order.id, user, order)
-        .then((expiredOrder) => {
-          showToast(
-            '10-minute payment timer expired. Order moved to Failed / Expired.',
-            'info'
-          );
-          onExpired(expiredOrder, order.id);
-        })
-        .catch(() => {
-          showToast('10-minute payment timer expired. Order returned to pool.', 'info');
-          onReleased(order.id);
-        });
-    };
-
-    const initialRemaining = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
-    setSecondsLeft(initialRemaining);
-    if (initialRemaining === 0) {
-      triggerExpiry();
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      const remaining = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
-      setSecondsLeft(remaining);
-      if (remaining === 0) {
-        window.clearInterval(timer);
-        triggerExpiry();
-      }
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [deadline, order, user, onExpired, onReleased, showToast]);
-
-  const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
-  const secs = String(secondsLeft % 60).padStart(2, '0');
+  const handleTimerExpire = useCallback(() => {
+    if (hasExpiredRef.current) return;
+    hasExpiredRef.current = true;
+    expireClaimedMarketOrder(order.id, user, order)
+      .then((expiredOrder) => {
+        showToast(
+          '10-minute payment timer expired. Order moved to Failed / Expired.',
+          'info'
+        );
+        onExpired(expiredOrder, order.id);
+      })
+      .catch(() => {
+        showToast('10-minute payment timer expired. Order returned to pool.', 'info');
+        onReleased(order.id);
+      });
+  }, [order, user, onExpired, onReleased, showToast]);
 
   const handleCopyUpi = async () => {
     const ok = await copyText(order.upiId);
@@ -307,7 +284,7 @@ export function ClaimMarketOrderModal({
   const hasValidQr = isValidSafeImageUrl(order.qrUrl);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center">
       <div className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between shrink-0">
@@ -316,16 +293,7 @@ export function ClaimMarketOrderModal({
               <h2 className="text-base font-bold text-white">
                 {showAddUpiForm ? 'Add UPI ID' : 'Complete Locked Order'}
               </h2>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-mono font-bold tabular-nums ${
-                  secondsLeft <= 60
-                    ? 'bg-rose-500/15 border-rose-400/40 text-rose-400'
-                    : 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#F3E5AB]'
-                }`}
-              >
-                <Clock className="w-3 h-3" />
-                {mins}:{secs}
-              </span>
+              <LockedOrderCountdownPill deadlineMs={deadline} onExpire={handleTimerExpire} />
             </div>
             <p className="text-[11px] font-mono text-slate-400 mt-0.5">Order {order.id}</p>
           </div>
@@ -420,46 +388,7 @@ export function ClaimMarketOrderModal({
         ) : (
           <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-4">
             {/* Live 10-Minute Lock Countdown Banner */}
-            <div
-              className={`rounded-2xl p-3.5 border flex items-center justify-between gap-3 ${
-                secondsLeft <= 60
-                  ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
-                  : 'bg-[#D4AF37]/10 border-[#D4AF37]/30 text-[#F3E5AB]'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                    secondsLeft <= 60 ? 'bg-rose-500/20 text-rose-400' : 'bg-[#D4AF37]/20 text-[#F3E5AB]'
-                  }`}
-                >
-                  <Clock className={`w-5 h-5 ${secondsLeft <= 60 ? 'animate-bounce' : 'animate-pulse'}`} />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <span>10-Minute Payment Timer</span>
-                    {secondsLeft <= 60 && (
-                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-500 text-white font-black">
-                        EXPIRING
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-400 truncate">
-                    Pay & submit UTR before 00:00 to lock earnings
-                  </p>
-                </div>
-              </div>
-              <div className="text-right shrink-0">
-                <span
-                  className={`text-xl font-mono font-black tabular-nums tracking-wider ${
-                    secondsLeft <= 60 ? 'text-rose-400' : 'text-[#F3E5AB]'
-                  }`}
-                >
-                  {mins}:{secs}
-                </span>
-                <div className="text-[10px] text-slate-400 uppercase font-semibold">Remaining</div>
-              </div>
-            </div>
+            <LockedOrderCountdownBanner deadlineMs={deadline} />
 
             {/* Locked Order Summary Card */}
             <div className="glass-card-strong rounded-2xl p-4 space-y-2.5">

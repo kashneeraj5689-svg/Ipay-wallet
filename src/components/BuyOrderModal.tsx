@@ -107,7 +107,7 @@ export function BuyOrderModal({
   const hasValidQr = isValidSafeImageUrl(settings.adminQrUrl);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center">
+    <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center">
       <div className="w-full max-w-md glass-modal rounded-t-3xl sm:rounded-2xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between shrink-0">

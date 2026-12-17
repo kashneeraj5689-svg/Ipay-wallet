@@ -496,7 +496,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     await loadUserContext(loggedUser.uid, true);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem(SESSION_UID_KEY);
     saveCachedSessionUser(null);
     signOut(getFirebaseAuth()).catch(() => {});
@@ -518,7 +518,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     setActiveTab('home');
     setMeSubViewRequest(null);
     showToast('Signed out successfully', 'info');
-  };
+  }, [showToast]);
 
   useEffect(() => {
     if (!user || !activeClaim || showClaimModal) return;
@@ -569,60 +569,66 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     );
   }, [orders, activeClaim, buyerSubmittedOrders]);
 
-  const handleAcceptAndPay = async (item: MarketOrder) => {
-    if (!user) return;
-    if (item.sellerUid && item.sellerUid === user.uid) {
-      showToast('This is your own sell order and cannot be accepted by you.', 'error');
-      return;
-    }
-    if (activeClaim && activeClaim.id !== item.id) {
-      showToast('Please complete or cancel your currently locked order first.', 'error');
-      setShowClaimModal(true);
-      return;
-    }
-    if (buyerSubmittedOrders.length > 0 || pinnedPendingBuyOrders.length > 0) {
-      showToast(
-        'You already have an active Buy order awaiting confirmation. Complete or view it above first.',
-        'error'
-      );
-      return;
-    }
+  const handleAcceptAndPay = useCallback(
+    async (item: MarketOrder) => {
+      if (!user) return;
+      if (item.sellerUid && item.sellerUid === user.uid) {
+        showToast('This is your own sell order and cannot be accepted by you.', 'error');
+        return;
+      }
+      if (activeClaim && activeClaim.id !== item.id) {
+        showToast('Please complete or cancel your currently locked order first.', 'error');
+        setShowClaimModal(true);
+        return;
+      }
+      if (buyerSubmittedOrders.length > 0 || pinnedPendingBuyOrders.length > 0) {
+        showToast(
+          'You already have an active Buy order awaiting confirmation. Complete or view it above first.',
+          'error'
+        );
+        return;
+      }
 
-    setClaimingId(item.id);
-    try {
-      const claimed = await claimMarketOrder(item.id, user);
-      setMarketOrders((prev) => prev.filter((m) => m.id !== item.id));
-      setActiveClaim(claimed);
-      setShowClaimModal(true);
-      showToast('Order locked for 10 minutes. Complete UPI payment now.', 'info');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not lock this order.', 'error');
-      await loadUserContext(user.uid, true);
-    } finally {
-      setClaimingId(null);
-    }
-  };
+      setClaimingId(item.id);
+      try {
+        const claimed = await claimMarketOrder(item.id, user);
+        setMarketOrders((prev) => prev.filter((m) => m.id !== item.id));
+        setActiveClaim(claimed);
+        setShowClaimModal(true);
+        showToast('Order locked for 10 minutes. Complete UPI payment now.', 'info');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not lock this order.', 'error');
+        await loadUserContext(user.uid, true);
+      } finally {
+        setClaimingId(null);
+      }
+    },
+    [user, activeClaim, buyerSubmittedOrders.length, pinnedPendingBuyOrders.length, loadUserContext, showToast]
+  );
 
-  const handleReleaseEscrow = async (marketOrderId: string) => {
-    if (!user) return;
-    setReleasingOrderId(marketOrderId);
-    try {
-      await releaseEscrowBySeller({
-        marketOrderId,
-        sellerUid: user.uid,
-      });
-      showToast('Instant Settlement complete! Buyer balance credited and order marked completed.', 'success');
-      setSelectedOrder(null);
-      setVerifyReleaseTarget(null);
-      await loadUserContext(user.uid, true);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not release balance.', 'error');
-    } finally {
-      setReleasingOrderId(null);
-    }
-  };
+  const handleReleaseEscrow = useCallback(
+    async (marketOrderId: string) => {
+      if (!user) return;
+      setReleasingOrderId(marketOrderId);
+      try {
+        await releaseEscrowBySeller({
+          marketOrderId,
+          sellerUid: user.uid,
+        });
+        showToast('Instant Settlement complete! Buyer balance credited and order marked completed.', 'success');
+        setSelectedOrder(null);
+        setVerifyReleaseTarget(null);
+        await loadUserContext(user.uid, true);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not release balance.', 'error');
+      } finally {
+        setReleasingOrderId(null);
+      }
+    },
+    [user, loadUserContext, showToast]
+  );
 
-  const handleOpenVerifyReleaseFromMarketOrder = (item: MarketOrder) => {
+  const handleOpenVerifyReleaseFromMarketOrder = useCallback((item: MarketOrder) => {
     setSelectedOrder(null);
     setVerifyReleaseTarget({
       marketOrderId: item.id,
@@ -633,42 +639,48 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       screenshotUrl: item.paymentScreenshot || item.proofImageBase64,
       paymentSubmittedAt: item.paymentSubmittedAt,
     });
-  };
+  }, []);
 
-  const handleOpenVerifyReleaseFromOrderRecord = (order: OrderRecord) => {
-    if (!order.marketOrderId) return;
-    const matchedMarket = sellerOrders.find((m) => m.id === order.marketOrderId);
-    setSelectedOrder(null);
-    setVerifyReleaseTarget({
-      marketOrderId: order.marketOrderId,
-      orderId: order.orderId,
-      amount: order.amount,
-      buyerName: order.buyerName || matchedMarket?.claimedByName,
-      utrNumber: order.utrNumber || matchedMarket?.utrNumber,
-      screenshotUrl:
-        order.paymentScreenshot ||
-        order.proofImageBase64 ||
-        matchedMarket?.paymentScreenshot ||
-        matchedMarket?.proofImageBase64,
-      paymentSubmittedAt: order.paymentSubmittedAt || matchedMarket?.paymentSubmittedAt,
-    });
-  };
+  const handleOpenVerifyReleaseFromOrderRecord = useCallback(
+    (order: OrderRecord) => {
+      if (!order.marketOrderId) return;
+      const matchedMarket = sellerOrders.find((m) => m.id === order.marketOrderId);
+      setSelectedOrder(null);
+      setVerifyReleaseTarget({
+        marketOrderId: order.marketOrderId,
+        orderId: order.orderId,
+        amount: order.amount,
+        buyerName: order.buyerName || matchedMarket?.claimedByName,
+        utrNumber: order.utrNumber || matchedMarket?.utrNumber,
+        screenshotUrl:
+          order.paymentScreenshot ||
+          order.proofImageBase64 ||
+          matchedMarket?.paymentScreenshot ||
+          matchedMarket?.proofImageBase64,
+        paymentSubmittedAt: order.paymentSubmittedAt || matchedMarket?.paymentSubmittedAt,
+      });
+    },
+    [sellerOrders]
+  );
 
-  const handleOpenAppealFromMarketOrder = (item: MarketOrder) => {
-    if (!user) return;
-    const isSeller = item.sellerUid === user.uid;
-    setAppealTarget({
-      marketOrderId: item.id,
-      orderId: isSeller ? item.sellerOrderId : item.buyerOrderId,
-      amount: item.amount,
-      utrNumber: item.utrNumber,
-      screenshotUrl: item.paymentScreenshot || item.proofImageBase64,
-      counterpartyName: isSeller ? item.claimedByName : item.sellerName,
-      role: isSeller ? 'seller' : 'buyer',
-    });
-  };
+  const handleOpenAppealFromMarketOrder = useCallback(
+    (item: MarketOrder) => {
+      if (!user) return;
+      const isSeller = item.sellerUid === user.uid;
+      setAppealTarget({
+        marketOrderId: item.id,
+        orderId: isSeller ? item.sellerOrderId : item.buyerOrderId,
+        amount: item.amount,
+        utrNumber: item.utrNumber,
+        screenshotUrl: item.paymentScreenshot || item.proofImageBase64,
+        counterpartyName: isSeller ? item.claimedByName : item.sellerName,
+        role: isSeller ? 'seller' : 'buyer',
+      });
+    },
+    [user]
+  );
 
-  const handleOpenAppealFromOrderRecord = (order: OrderRecord) => {
+  const handleOpenAppealFromOrderRecord = useCallback((order: OrderRecord) => {
     if (!order.marketOrderId) return;
     const isSeller = order.type === 'SELL' || order.type === 'sell_inr';
     setSelectedOrder(null);
@@ -681,56 +693,110 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       counterpartyName: isSeller ? order.buyerName : order.sellerName,
       role: isSeller ? 'seller' : 'buyer',
     });
-  };
+  }, []);
 
-  const handleCancelOwnSellOrder = async (marketOrderId: string) => {
-    if (!user) return;
-    setCancellingOrderId(marketOrderId);
-    try {
-      const res = await cancelOwnSellOrder({
-        marketOrderId,
-        sellerUid: user.uid,
-      });
-      setUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              walletBalance: res.newWalletBalance,
-              frozenBalance: res.newFrozenBalance,
-            }
-          : prev
-      );
-      setMarketOrders((prev) => prev.filter((m) => m.id !== marketOrderId));
-      setSelectedOrder(null);
-      showToast('Sell order cancelled and balance refunded to your wallet.', 'success');
-      await loadUserContext(user.uid, true);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not cancel sell order.', 'error');
-      await loadUserContext(user.uid, true);
-    } finally {
-      setCancellingOrderId(null);
-    }
-  };
+  const handleCancelOwnSellOrder = useCallback(
+    async (marketOrderId: string) => {
+      if (!user) return;
+      setCancellingOrderId(marketOrderId);
+      try {
+        const res = await cancelOwnSellOrder({
+          marketOrderId,
+          sellerUid: user.uid,
+        });
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                walletBalance: res.newWalletBalance,
+                frozenBalance: res.newFrozenBalance,
+              }
+            : prev
+        );
+        setMarketOrders((prev) => prev.filter((m) => m.id !== marketOrderId));
+        setSelectedOrder(null);
+        showToast('Sell order cancelled and balance refunded to your wallet.', 'success');
+        await loadUserContext(user.uid, true);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not cancel sell order.', 'error');
+        await loadUserContext(user.uid, true);
+      } finally {
+        setCancellingOrderId(null);
+      }
+    },
+    [user, loadUserContext, showToast]
+  );
 
-  const openDepositInr = () => {
+  const openDepositInr = useCallback(() => {
     setDepositSubModeReq({ mode: 'inr', nonce: Date.now() });
     setActiveTab('deposit');
-  };
+  }, []);
 
-  const openDepositUsdt = () => {
+  const openDepositUsdt = useCallback(() => {
     setDepositSubModeReq({ mode: 'usdt', nonce: Date.now() });
     setActiveTab('deposit');
-  };
+  }, []);
 
-  const openUpiMode = (mode: 'receive' | 'send') => {
-    setUpiSubModeReq({ mode, nonce: Date.now() });
+  const openUpiSend = useCallback(() => {
+    setUpiSubModeReq({ mode: 'send', nonce: Date.now() });
     setActiveTab('upi');
-  };
+  }, []);
 
-  const openMeSubView = (view: MeSubView) => {
-    setMeSubViewRequest({ view, nonce: Date.now() });
+  const openUpiReceive = useCallback(() => {
+    setUpiSubModeReq({ mode: 'receive', nonce: Date.now() });
+    setActiveTab('upi');
+  }, []);
+
+  const openMeBank = useCallback(() => {
+    setMeSubViewRequest({ view: 'bank', nonce: Date.now() });
     setActiveTab('me');
-  };
+  }, []);
+
+  const handleRefreshUser = useCallback(() => {
+    if (user?.uid) {
+      void loadUserContext(user.uid);
+    }
+  }, [user?.uid, loadUserContext]);
+
+  const handleOpenSellInr = useCallback(() => setShowSellInrModal(true), []);
+  const handleGoToTeam = useCallback(() => setActiveTab('team'), []);
+  const handleHomeResumeClaim = useCallback(() => {
+    openDepositInr();
+    setShowClaimModal(true);
+  }, [openDepositInr]);
+  const handleDepositResumeClaim = useCallback(() => setShowClaimModal(true), []);
+  const handleCancelDepositOwnOrder = useCallback(
+    (item: MarketOrder) => handleCancelOwnSellOrder(item.id),
+    [handleCancelOwnSellOrder]
+  );
+  const handleUsdtOrderCreated = useCallback((created: UsdtOrder) => {
+    setUsdtOrders((prev) => [created, ...prev]);
+  }, []);
+  const handleUserPatched = useCallback(
+    (patch: Partial<UserRecord>) => setUser((prev) => (prev ? { ...prev, ...patch } : prev)),
+    []
+  );
+  const handleBankSaved = useCallback((saved: BankAccount) => setBankAccount(saved), []);
+  const handlePreviewScreenshot = useCallback(
+    (url: string, subtitle?: string) => setPreviewImage({ url, subtitle }),
+    []
+  );
+  const handleReleaseUpiOrder = useCallback(
+    (item: MarketOrder) => handleReleaseEscrow(item.id),
+    [handleReleaseEscrow]
+  );
+  const handleCancelMeOrder = useCallback(
+    (order: OrderRecord) => {
+      if (order.marketOrderId) void handleCancelOwnSellOrder(order.marketOrderId);
+    },
+    [handleCancelOwnSellOrder]
+  );
+  const handleReleaseMeOrder = useCallback(
+    (order: OrderRecord) => {
+      if (order.marketOrderId) void handleReleaseEscrow(order.marketOrderId);
+    },
+    [handleReleaseEscrow]
+  );
 
   const activeMarketOrderIds = useMemo(
     () => new Set(marketOrders.map((m) => m.id)),
@@ -786,17 +852,14 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               pinnedPendingBuyCount={pinnedPendingBuyOrders.length}
               settings={settings}
               refreshing={refreshing}
-              onRefresh={() => loadUserContext(user.uid)}
+              onRefresh={handleRefreshUser}
               onGoToDepositInr={openDepositInr}
               onGoToDepositUsdt={openDepositUsdt}
-              onOpenSellInr={() => setShowSellInrModal(true)}
-              onGoToUpiSend={() => openUpiMode('send')}
-              onGoToUpiReceive={() => openUpiMode('receive')}
-              onGoToTeam={() => setActiveTab('team')}
-              onResumeActiveClaim={() => {
-                openDepositInr();
-                setShowClaimModal(true);
-              }}
+              onOpenSellInr={handleOpenSellInr}
+              onGoToUpiSend={openUpiSend}
+              onGoToUpiReceive={openUpiReceive}
+              onGoToTeam={handleGoToTeam}
+              onResumeActiveClaim={handleHomeResumeClaim}
               onOpenVerifyRelease={handleOpenVerifyReleaseFromMarketOrder}
             />
           )}
@@ -819,11 +882,11 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               usdtConfig={usdtConfig}
               refreshing={refreshing}
               initialSubMode={depositSubModeReq}
-              onRefresh={() => loadUserContext(user.uid)}
+              onRefresh={handleRefreshUser}
               onClaimMarketOrder={handleAcceptAndPay}
-              onCancelOwnOrder={(item) => handleCancelOwnSellOrder(item.id)}
-              onResumeActiveClaim={() => setShowClaimModal(true)}
-              onViewPendingOrder={(order) => setSelectedOrder(order)}
+              onCancelOwnOrder={handleCancelDepositOwnOrder}
+              onResumeActiveClaim={handleDepositResumeClaim}
+              onViewPendingOrder={setSelectedOrder}
               onViewSubmittedOrder={(marketItem) => {
                 const matched = orders.find(
                   (o) => o.marketOrderId === marketItem.id || o.orderId === marketItem.buyerOrderId
@@ -856,9 +919,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                 });
               }}
               onOpenAppeal={handleOpenAppealFromMarketOrder}
-              onUsdtOrderCreated={(created) => {
-                setUsdtOrders((prev) => [created, ...prev]);
-              }}
+              onUsdtOrderCreated={handleUsdtOrderCreated}
             />
           )}
 
@@ -873,8 +934,8 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               releasingOrderId={releasingOrderId}
               cancellingOrderId={cancellingOrderId}
               initialSubMode={upiSubModeReq}
-              onUserUpdated={(patch) => setUser((prev) => (prev ? { ...prev, ...patch } : prev))}
-              onBankUpdated={(saved) => setBankAccount(saved)}
+              onUserUpdated={handleUserPatched}
+              onBankUpdated={handleBankSaved}
               onPaymentMethodsUpdated={setPaymentMethods}
               onOrderCreated={({ order, marketOrder, newWalletBalance, newFrozenBalance }) => {
                 setOrders((prev) => [order, ...prev]);
@@ -889,11 +950,11 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                     : prev
                 );
               }}
-              onReleaseEscrow={(item) => handleReleaseEscrow(item.id)}
+              onReleaseEscrow={handleReleaseUpiOrder}
               onOpenAppeal={handleOpenAppealFromMarketOrder}
               onCancelOwnOrder={handleCancelOwnSellOrder}
-              onPreviewScreenshot={(url, subtitle) => setPreviewImage({ url, subtitle })}
-              onGoToFullBank={() => openMeSubView('bank')}
+              onPreviewScreenshot={handlePreviewScreenshot}
+              onGoToFullBank={openMeBank}
             />
           )}
 
@@ -915,32 +976,28 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               cancellingOrderId={cancellingOrderId}
               subViewRequest={meSubViewRequest}
               ordersFilterRequest={ordersFilterRequest}
-              onRefresh={() => loadUserContext(user.uid)}
-              onUserUpdated={(patch) => setUser((prev) => (prev ? { ...prev, ...patch } : prev))}
-              onBankSaved={(saved) => setBankAccount(saved)}
+              onRefresh={handleRefreshUser}
+              onUserUpdated={handleUserPatched}
+              onBankSaved={handleBankSaved}
               onPaymentMethodsUpdated={setPaymentMethods}
-              onPreviewScreenshot={(url, subtitle) => setPreviewImage({ url, subtitle })}
+              onPreviewScreenshot={handlePreviewScreenshot}
               onSelectOrder={setSelectedOrder}
-              onSubmitLateProof={(order) => setLateProofOrder(order)}
-              onOpenExpiredAppeal={(order) => setExpiredAppealOrder(order)}
+              onSubmitLateProof={setLateProofOrder}
+              onOpenExpiredAppeal={setExpiredAppealOrder}
               onOpenVerifyReleaseForOrder={handleOpenVerifyReleaseFromOrderRecord}
-              onReleaseEscrowForOrder={(order) =>
-                order.marketOrderId && handleReleaseEscrow(order.marketOrderId)
-              }
+              onReleaseEscrowForOrder={handleReleaseMeOrder}
               onOpenAppealForOrder={handleOpenAppealFromOrderRecord}
-              onCancelSellOrder={(order) =>
-                order.marketOrderId && handleCancelOwnSellOrder(order.marketOrderId)
-              }
-              onGoToTeam={() => setActiveTab('team')}
+              onCancelSellOrder={handleCancelMeOrder}
+              onGoToTeam={handleGoToTeam}
               onLogout={handleLogout}
             />
           )}
         </main>
 
-        {/* Sticky 5-Tab Frosted Glass Bottom Navigation */}
+        {/* Sticky 5-Tab Bottom Navigation */}
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-40 h-16 bg-[#101319]/88 backdrop-blur-xl border-t border-[#D4AF37]/20 grid grid-cols-5 items-center px-1 shadow-[0_-8px_30px_rgba(0,0,0,0.65)]"
+          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[480px] z-40 h-16 bg-[#101319]/96 border-t border-[#D4AF37]/20 grid grid-cols-5 items-center px-1 shadow-[0_-8px_24px_rgba(0,0,0,0.65)]"
         >
           {/* 1. Home */}
           <button
@@ -1199,7 +1256,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
         )}
 
         {previewImage && isValidSafeImageUrl(previewImage.url) && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
             <div className="w-full max-w-[440px] glass-modal rounded-3xl overflow-hidden">
               <div className="px-4 py-3.5 border-b border-[#D4AF37]/18 flex items-center justify-between">
                 <div className="min-w-0">

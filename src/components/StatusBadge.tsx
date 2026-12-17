@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -9,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { OrderStatus } from '../types/ipay';
 
-export function StatusBadge({
+export const StatusBadge = memo(function StatusBadge({
   status,
   appealStatus,
 }: {
@@ -70,12 +71,12 @@ export function StatusBadge({
       Pending
     </span>
   );
-}
+});
 
-export function LateSubmissionBadge() {
+export const LateSubmissionBadge = memo(function LateSubmissionBadge() {
   return (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#D4AF37]/12 text-[#F3E5AB] border border-[#D4AF37]/35 whitespace-nowrap shrink-0">
       Late Proof
     </span>
   );
-}
+});

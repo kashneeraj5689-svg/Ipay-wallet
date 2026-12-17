@@ -43,10 +43,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {toasts.map((toast) => {
           const styles =
             toast.variant === 'success'
-              ? 'bg-[#12161D]/92 backdrop-blur-xl text-white border-emerald-400/45'
+              ? 'bg-[#12161D]/96 text-white border-emerald-400/45'
               : toast.variant === 'error'
-                ? 'bg-[#12161D]/92 backdrop-blur-xl text-white border-rose-400/45'
-                : 'bg-[#12161D]/92 backdrop-blur-xl text-white border-[#D4AF37]/45';
+                ? 'bg-[#12161D]/96 text-white border-rose-400/45'
+                : 'bg-[#12161D]/96 text-white border-[#D4AF37]/45';
 
           const Icon =
             toast.variant === 'success'

@@ -9,6 +9,7 @@ import {
   equalTo,
   runTransaction,
   onValue,
+  limitToLast,
   type Database,
 } from 'firebase/database';
 import {
@@ -26,6 +27,7 @@ import {
   increment,
   limit,
   onSnapshot,
+  orderBy,
   query as fsQuery,
   runTransaction as runFirestoreTransaction,
   setDoc,
@@ -812,7 +814,7 @@ export async function getUserTransactions(uid: string): Promise<TransactionRecor
     const q = fsQuery(
       collection(firestoreDb, 'transactions'),
       where('uid', '==', uid),
-      limit(100)
+      limit(25)
     );
     const snap = await getDocs(q);
     const list = snap.docs
@@ -914,7 +916,7 @@ export function subscribeUserOrdersRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'orders'), where('uid', '==', uid), limit(100));
+  const q = fsQuery(collection(firestoreDb, 'orders'), where('uid', '==', uid), limit(25));
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -964,7 +966,7 @@ export function subscribeUserUsdtOrdersRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(100));
+  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(25));
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1014,7 +1016,7 @@ export function subscribeUserTransactionsRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'transactions'), where('uid', '==', uid), limit(100));
+  const q = fsQuery(collection(firestoreDb, 'transactions'), where('uid', '==', uid), limit(25));
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1070,7 +1072,7 @@ export function subscribeUserNotificationsRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'notifications'), where('uid', '==', uid), limit(50));
+  const q = fsQuery(collection(firestoreDb, 'notifications'), where('uid', '==', uid), limit(25));
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1124,7 +1126,11 @@ export function subscribeMarketOrdersRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'marketOrders'), limit(150));
+  const q = fsQuery(
+    collection(firestoreDb, 'marketOrders'),
+    orderBy('createdAt', 'desc'),
+    limit(25)
+  );
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1173,7 +1179,11 @@ export function subscribeAdminOrdersRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'orders'), limit(250));
+  const q = fsQuery(
+    collection(firestoreDb, 'orders'),
+    orderBy('createdAt', 'desc'),
+    limit(25)
+  );
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1221,7 +1231,11 @@ export function subscribeAdminUsdtOrdersRealtime(
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), limit(250));
+  const q = fsQuery(
+    collection(firestoreDb, 'usdtOrders'),
+    orderBy('createdAt', 'desc'),
+    limit(25)
+  );
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1325,10 +1339,11 @@ export function subscribeUserRealtimeData(uid: string, onChange: () => void): ()
     }
   }, RTDB_TIMEOUT_MS);
 
-  const watchPath = (path: string) => {
+  const watchPath = (path: string, isListPath = false) => {
     let seenInitial = false;
+    const targetRef = isListPath ? query(ref(db, path), limitToLast(25)) : ref(db, path);
     const unsub = onValue(
-      ref(db, path),
+      targetRef,
       () => {
         if (disposed) return;
         receivedFirstSnapshot = true;
@@ -1352,12 +1367,12 @@ export function subscribeUserRealtimeData(uid: string, onChange: () => void): ()
   };
 
   watchPath(`users/${uid}`);
-  watchPath('orders');
-  watchPath('marketOrders');
+  watchPath('orders', true);
+  watchPath('marketOrders', true);
   watchPath(`paymentAccounts/${uid}`);
-  watchPath(`transactions/${uid}`);
-  watchPath(`referrals/${uid}`);
-  watchPath('usdtOrders');
+  watchPath(`transactions/${uid}`, true);
+  watchPath(`referrals/${uid}`, true);
+  watchPath('usdtOrders', true);
   watchPath('settings');
 
   return () => {
@@ -1434,10 +1449,11 @@ export function subscribeAdminRealtimeData(onChange: () => void): () => void {
     }
   }, RTDB_TIMEOUT_MS);
 
-  const watchPath = (path: string) => {
+  const watchPath = (path: string, isListPath = false) => {
     let seenInitial = false;
+    const targetRef = isListPath ? query(ref(db, path), limitToLast(25)) : ref(db, path);
     const unsub = onValue(
-      ref(db, path),
+      targetRef,
       () => {
         if (disposed) return;
         receivedFirstSnapshot = true;
@@ -1459,14 +1475,14 @@ export function subscribeAdminRealtimeData(onChange: () => void): () => void {
     unsubs.push(unsub);
   };
 
-  watchPath('users');
-  watchPath('orders');
-  watchPath('marketOrders');
-  watchPath('appeals');
-  watchPath('usdtOrders');
-  watchPath('bankAccounts');
-  watchPath('paymentAccounts');
-  watchPath('paymentMethods');
+  watchPath('users', true);
+  watchPath('orders', true);
+  watchPath('marketOrders', true);
+  watchPath('appeals', true);
+  watchPath('usdtOrders', true);
+  watchPath('bankAccounts', true);
+  watchPath('paymentAccounts', true);
+  watchPath('paymentMethods', true);
   watchPath('settings');
 
   return () => {
@@ -2055,9 +2071,9 @@ export function subscribeUserReferralsRealtime(
     return () => {};
   }
   const firestoreDb = getFirestoreDb();
-  const referralsCol = collection(firestoreDb, 'users', uid, 'referrals');
+  const referralsQuery = fsQuery(collection(firestoreDb, 'users', uid, 'referrals'), limit(25));
   return onSnapshot(
-    referralsCol,
+    referralsQuery,
     (snap) => {
       const list: ReferralDoc[] = [];
       snap.forEach((docSnap) => {
@@ -2094,13 +2110,13 @@ export function subscribeUserActivityRealtime(
   const txQuery = fsQuery(
     collection(firestoreDb, 'transactions'),
     where('uid', '==', uid),
-    limit(50)
+    limit(25)
   );
 
   const ordQuery = fsQuery(
     collection(firestoreDb, 'orders'),
     where('uid', '==', uid),
-    limit(50)
+    limit(25)
   );
 
   const unsubTx = onSnapshot(
@@ -3124,7 +3140,7 @@ export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
     const q = fsQuery(
       collection(firestoreDb, 'orders'),
       where('uid', '==', uid),
-      limit(100)
+      limit(25)
     );
     const snap = await getDocs(q);
     const list = snap.docs
@@ -3161,7 +3177,9 @@ export async function getAllOrders(): Promise<OrderRecord[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
-    const snap = await getDocs(fsQuery(collection(firestoreDb, 'orders'), limit(250)));
+    const snap = await getDocs(
+      fsQuery(collection(firestoreDb, 'orders'), orderBy('createdAt', 'desc'), limit(25))
+    );
     const list = snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
@@ -3832,7 +3850,9 @@ export async function getAllMarketOrders(): Promise<MarketOrder[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
-    const snap = await getDocs(fsQuery(collection(firestoreDb, 'marketOrders'), limit(150)));
+    const snap = await getDocs(
+      fsQuery(collection(firestoreDb, 'marketOrders'), orderBy('createdAt', 'desc'), limit(25))
+    );
     const list = snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<MarketOrder, 'id'>;
@@ -4645,7 +4665,9 @@ export async function getAllAppeals(): Promise<AppealRecord[]> {
   await ensureAdminFirebaseAuth();
   const firestoreDb = getFirestoreDb();
   try {
-    const snap = await getDocs(fsQuery(collection(firestoreDb, 'appeals'), limit(200)));
+    const snap = await getDocs(
+      fsQuery(collection(firestoreDb, 'appeals'), orderBy('appealCreatedAt', 'desc'), limit(25))
+    );
     const list = snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<AppealRecord, 'id'>;
@@ -6067,7 +6089,11 @@ export async function getUserUsdtOrders(uid: string): Promise<UsdtOrder[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
-    const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(100));
+    const q = fsQuery(
+      collection(firestoreDb, 'usdtOrders'),
+      where('userId', '==', uid),
+      limit(25)
+    );
     const snap = await getDocs(q);
     return snap.docs
       .map((docSnap) => {
@@ -6095,7 +6121,9 @@ export async function getAllUsdtOrders(): Promise<UsdtOrder[]> {
   await ensureAdminFirebaseAuth();
   const firestoreDb = getFirestoreDb();
   try {
-    const snap = await getDocs(fsQuery(collection(firestoreDb, 'usdtOrders'), limit(250)));
+    const snap = await getDocs(
+      fsQuery(collection(firestoreDb, 'usdtOrders'), orderBy('createdAt', 'desc'), limit(25))
+    );
     return snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<UsdtOrder, 'id'>;

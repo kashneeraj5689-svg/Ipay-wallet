@@ -295,7 +295,7 @@ export function AddPaymentMethodTabs({
               <div
                 role="listbox"
                 aria-label="UPI Platforms"
-                className="absolute left-0 right-0 mt-1.5 z-30 rounded-2xl border border-[#D4AF37]/35 bg-[#101319]/95 backdrop-blur-xl shadow-[0_14px_34px_rgba(0,0,0,0.75)] max-h-52 overflow-y-auto py-1.5 divide-y divide-white/5"
+                className="absolute left-0 right-0 mt-1.5 z-30 rounded-2xl border border-[#D4AF37]/35 bg-[#101319]/98 shadow-[0_14px_34px_rgba(0,0,0,0.75)] max-h-52 overflow-y-auto py-1.5 divide-y divide-white/5"
               >
                 {UPI_APP_OPTIONS.map((app) => {
                   const selected = upiApp === app.id;

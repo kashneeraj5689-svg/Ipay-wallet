@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -26,7 +26,6 @@ import type {
   UserRecord,
 } from '../types/ipay';
 import {
-  APPEAL_UNLOCK_MS,
   CLAIM_EXPIRY_MS,
   DEFAULT_USDT_DEPOSIT_CONFIG,
   submitUsdtOrder,
@@ -42,6 +41,10 @@ import {
 } from '../lib/utils';
 import { MarketOrderQueue } from './MarketOrderQueue';
 import { useToast } from './Toast';
+import {
+  AppealUnlockCountdownPill,
+  LockedOrderCountdownPill,
+} from './CountdownTimer';
 
 interface DepositTabProps {
   user: UserRecord;
@@ -77,42 +80,45 @@ const DAILY_MILESTONES = [
 ];
 
 /** Deterministic 21x21 QR matrix SVG derived from address string (fallback when no custom QR image set) */
-function DeterministicQrSvg({ value }: { value: string }) {
+const DeterministicQrSvg = memo(function DeterministicQrSvg({ value }: { value: string }) {
   const size = 21;
-  const cells: boolean[][] = [];
-  let seed = 0;
-  for (let i = 0; i < value.length; i++) {
-    seed = (seed * 31 + value.charCodeAt(i)) >>> 0;
-  }
-
-  const isFinder = (r: number, c: number) => {
-    const inTopLeft = r < 7 && c < 7;
-    const inTopRight = r < 7 && c >= size - 7;
-    const inBottomLeft = r >= size - 7 && c < 7;
-    if (!inTopLeft && !inTopRight && !inBottomLeft) return null;
-
-    const lr = r >= size - 7 ? r - (size - 7) : r;
-    const lc = c >= size - 7 ? c - (size - 7) : c;
-    if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
-    if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
-    return false;
-  };
-
-  for (let r = 0; r < size; r++) {
-    const row: boolean[] = [];
-    for (let c = 0; c < size; c++) {
-      const finder = isFinder(r, c);
-      if (finder !== null) {
-        row.push(finder);
-      } else if ((r === 7 && c < 8) || (c === 7 && r < 8)) {
-        row.push(false);
-      } else {
-        const hash = ((seed ^ (r * 73856093) ^ (c * 19349663)) >>> 0) % 7;
-        row.push(hash < 3);
-      }
+  const cells = useMemo(() => {
+    const matrix: boolean[][] = [];
+    let seed = 0;
+    for (let i = 0; i < value.length; i++) {
+      seed = (seed * 31 + value.charCodeAt(i)) >>> 0;
     }
-    cells.push(row);
-  }
+
+    const isFinder = (r: number, c: number) => {
+      const inTopLeft = r < 7 && c < 7;
+      const inTopRight = r < 7 && c >= size - 7;
+      const inBottomLeft = r >= size - 7 && c < 7;
+      if (!inTopLeft && !inTopRight && !inBottomLeft) return null;
+
+      const lr = r >= size - 7 ? r - (size - 7) : r;
+      const lc = c >= size - 7 ? c - (size - 7) : c;
+      if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
+      if (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4) return true;
+      return false;
+    };
+
+    for (let r = 0; r < size; r++) {
+      const row: boolean[] = [];
+      for (let c = 0; c < size; c++) {
+        const finder = isFinder(r, c);
+        if (finder !== null) {
+          row.push(finder);
+        } else if ((r === 7 && c < 8) || (c === 7 && r < 8)) {
+          row.push(false);
+        } else {
+          const hash = ((seed ^ (r * 73856093) ^ (c * 19349663)) >>> 0) % 7;
+          row.push(hash < 3);
+        }
+      }
+      matrix.push(row);
+    }
+    return matrix;
+  }, [value]);
 
   return (
     <svg
@@ -131,9 +137,9 @@ function DeterministicQrSvg({ value }: { value: string }) {
       )}
     </svg>
   );
-}
+});
 
-export function DepositTab({
+export const DepositTab = memo(function DepositTab({
   user,
   orders = [],
   usdtOrders = [],
@@ -171,7 +177,6 @@ export function DepositTab({
   const [minAmount, setMinAmount] = useState('');
   const [maxAmount, setMaxAmount] = useState('');
   const [showHowBuyModal, setShowHowBuyModal] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (initialSubMode) {
@@ -179,23 +184,14 @@ export function DepositTab({
     }
   }, [initialSubMode]);
 
-  const safeBuyerSubmittedOrders = Array.isArray(buyerSubmittedOrders) ? buyerSubmittedOrders : [];
-  const safePinnedPendingBuyOrders = Array.isArray(pinnedPendingBuyOrders)
-    ? pinnedPendingBuyOrders
-    : [];
-  const hasBuyerWaitingRelease = safeBuyerSubmittedOrders.some(
-    (item) => item.status === 'payment_submitted'
+  const safeBuyerSubmittedOrders = useMemo(
+    () => (Array.isArray(buyerSubmittedOrders) ? buyerSubmittedOrders : []),
+    [buyerSubmittedOrders]
   );
-  const shouldTickTimers = Boolean(activeClaim) || hasBuyerWaitingRelease;
-
-  useEffect(() => {
-    if (!shouldTickTimers) return;
-    setNowMs(Date.now());
-    const interval = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [shouldTickTimers]);
+  const safePinnedPendingBuyOrders = useMemo(
+    () => (Array.isArray(pinnedPendingBuyOrders) ? pinnedPendingBuyOrders : []),
+    [pinnedPendingBuyOrders]
+  );
 
   const usdtRate = Number(usdtConfig.rateInr || settings.usdtRateInr || 117);
   const trc20Address =
@@ -320,17 +316,13 @@ export function DepositTab({
     return list;
   }, [marketOrders, user.uid, minAmount, maxAmount, sortOrder]);
 
-  const activeClaimDeadline = activeClaim
-    ? activeClaim.expiresAt && activeClaim.expiresAt > 0
-      ? Number(activeClaim.expiresAt)
-      : Number(activeClaim.lockedAt || activeClaim.claimedAt || nowMs) + CLAIM_EXPIRY_MS
-    : 0;
-  const activeClaimRemainingMs = activeClaim ? Math.max(0, activeClaimDeadline - nowMs) : 0;
-  const activeClaimMins = String(Math.floor(activeClaimRemainingMs / 60000)).padStart(2, '0');
-  const activeClaimSecs = String(Math.floor((activeClaimRemainingMs % 60000) / 1000)).padStart(
-    2,
-    '0'
-  );
+  const activeClaimDeadline = useMemo(() => {
+    if (!activeClaim) return 0;
+    if (activeClaim.expiresAt && activeClaim.expiresAt > 0) {
+      return Number(activeClaim.expiresAt);
+    }
+    return Number(activeClaim.lockedAt || activeClaim.claimedAt || activeClaim.createdAt || 0) + CLAIM_EXPIRY_MS;
+  }, [activeClaim]);
 
   return (
     <div className="space-y-4">
@@ -677,10 +669,7 @@ export function DepositTab({
                         Payment Pending
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#F3E5AB] text-xs font-mono font-bold tabular-nums shrink-0">
-                      <Clock className="w-3 h-3" />
-                      {activeClaimMins}:{activeClaimSecs}
-                    </span>
+                    <LockedOrderCountdownPill deadlineMs={activeClaimDeadline} />
                   </div>
 
                   <div className="flex items-baseline justify-between gap-2">
@@ -715,11 +704,6 @@ export function DepositTab({
               {safeBuyerSubmittedOrders.map((item) => {
                 const isUnderAppeal = item.status === 'under_appeal';
                 const submittedAt = Number(item.paymentSubmittedAt || item.createdAt);
-                const msElapsed = Math.max(0, nowMs - submittedAt);
-                const msRemaining = Math.max(0, APPEAL_UNLOCK_MS - msElapsed);
-                const appealUnlocked = msRemaining === 0;
-                const mins = String(Math.floor(msRemaining / 60000)).padStart(2, '0');
-                const secs = String(Math.floor((msRemaining % 60000) / 1000)).padStart(2, '0');
 
                 return (
                   <div
@@ -755,12 +739,7 @@ export function DepositTab({
                         </span>
                       </div>
 
-                      {!isUnderAppeal && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md glass-inset text-[#F3E5AB] text-xs font-mono font-bold tabular-nums shrink-0">
-                          <Clock className="w-3 h-3" />
-                          {appealUnlocked ? '00:00' : `${mins}:${secs}`}
-                        </span>
-                      )}
+                      {!isUnderAppeal && <AppealUnlockCountdownPill submittedAtMs={submittedAt} />}
                     </div>
 
                     <div>
@@ -997,7 +976,7 @@ export function DepositTab({
 
       {/* How to Buy Guide Modal */}
       {showHowBuyModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[460px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <h3 className="text-base font-bold text-white">How to Buy INR?</h3>
@@ -1035,4 +1014,4 @@ export function DepositTab({
       )}
     </div>
   );
-}
+});

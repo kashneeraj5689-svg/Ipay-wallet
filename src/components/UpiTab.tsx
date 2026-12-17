@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useMemo, useRef, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import type {
   AppSettings,
@@ -37,7 +37,7 @@ interface UpiTabProps {
   onGoToFullBank?: () => void;
 }
 
-export function UpiTab({
+export const UpiTab = memo(function UpiTab({
   user,
   paymentMethods,
   onUserUpdated,
@@ -45,22 +45,28 @@ export function UpiTab({
   onPaymentMethodsUpdated,
   onPreviewScreenshot,
 }: UpiTabProps) {
-  const safePaymentMethods: UserPaymentMethods = {
-    upi: Array.isArray(paymentMethods?.upi) ? paymentMethods.upi : [],
-    bank: Array.isArray(paymentMethods?.bank) ? paymentMethods.bank : [],
-  };
+  const safePaymentMethods = useMemo<UserPaymentMethods>(
+    () => ({
+      upi: Array.isArray(paymentMethods?.upi) ? paymentMethods.upi : [],
+      bank: Array.isArray(paymentMethods?.bank) ? paymentMethods.bank : [],
+    }),
+    [paymentMethods]
+  );
 
   const [selectedAddTab, setSelectedAddTab] = useState<'upi' | 'bank'>('upi');
   const [formFocusKey, setFormFocusKey] = useState(0);
   const [showBindGuide, setShowBindGuide] = useState(false);
   const addSectionRef = useRef<HTMLElement | null>(null);
 
-  const availableCount =
-    safePaymentMethods.upi.filter((u) => u.isAvailable).length +
-    safePaymentMethods.bank.filter((b) => b.isAvailable).length;
-  const unavailableCount =
-    safePaymentMethods.upi.filter((u) => !u.isAvailable).length +
-    safePaymentMethods.bank.filter((b) => !b.isAvailable).length;
+  const { availableCount, unavailableCount } = useMemo(() => {
+    const avail =
+      safePaymentMethods.upi.filter((u) => u.isAvailable).length +
+      safePaymentMethods.bank.filter((b) => b.isAvailable).length;
+    const unavail =
+      safePaymentMethods.upi.filter((u) => !u.isAvailable).length +
+      safePaymentMethods.bank.filter((b) => !b.isAvailable).length;
+    return { availableCount: avail, unavailableCount: unavail };
+  }, [safePaymentMethods]);
 
   const jumpToAddForm = (tab: 'upi' | 'bank') => {
     setSelectedAddTab(tab);
@@ -144,7 +150,7 @@ export function UpiTab({
 
       {/* How to bind UPI Modal */}
       {showBindGuide && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[460px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <h3 className="text-base font-bold text-white">How to Bind UPI &amp; Bank</h3>
@@ -187,4 +193,4 @@ export function UpiTab({
       )}
     </div>
   );
-}
+});

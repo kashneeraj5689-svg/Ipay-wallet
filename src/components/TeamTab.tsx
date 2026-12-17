@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Award,
@@ -28,7 +28,7 @@ function maskMobile(mobile: string): string {
   return `${digits.slice(0, 2)}••••${digits.slice(-4)}`;
 }
 
-export function TeamTab({ user }: TeamTabProps) {
+export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
   const { showToast } = useToast();
   const [summary, setSummary] = useState<TeamSummary | null>(null);
   const [liveReferrals, setLiveReferrals] = useState<ReferralDoc[]>([]);
@@ -42,7 +42,7 @@ export function TeamTab({ user }: TeamTabProps) {
       ? `${window.location.origin}/regist?code=${encodeURIComponent(referralCode)}`
       : `https://ipay.app/regist?code=${referralCode}`;
 
-  const loadTeam = async () => {
+  const loadTeam = useCallback(async () => {
     try {
       const data = await getTeamSummary(user);
       setSummary({
@@ -52,26 +52,41 @@ export function TeamTab({ user }: TeamTabProps) {
     } catch {
       // Background catch
     }
-  };
+  }, [user]);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
-    loadTeam();
+    getTeamSummary(user)
+      .then((data) => {
+        if (!active) return;
+        setSummary({
+          ...data,
+          members: Array.isArray(data?.members) ? data.members : [],
+        });
+      })
+      .catch(() => {
+        // Background catch
+      });
 
     const unsub = subscribeUserReferralsRealtime(
       user.uid,
       (list) => {
+        if (!active) return;
         setLiveReferrals(list);
         setLoading(false);
       },
       () => {
+        if (!active) return;
         setLoading(false);
       }
     );
 
-    return () => unsub();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user.uid, user.referralCode]);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [user]);
 
   const handleCopyCode = async () => {
     if (!referralCode) return;
@@ -112,39 +127,46 @@ export function TeamTab({ user }: TeamTabProps) {
     }
   };
 
-  const summaryMembers = Array.isArray(summary?.members) ? summary.members : [];
-  const displayMembers: TeamMemberSummary[] =
-    liveReferrals.length > 0
-      ? liveReferrals.map((ref) => {
-          const found = summaryMembers.find((m) => m.uid === ref.uid);
-          return {
-            uid: ref.uid,
-            name: ref.name,
-            mobile: ref.mobile || ref.phone || '',
-            level: (ref.level as 'A' | 'B') || 'A',
-            volume: found?.volume || 0,
-            earnedCommission: found?.earnedCommission || 0,
-            createdAt: ref.joinedAt || 0,
-          };
-        })
-      : summaryMembers;
+  const { displayMembers, totalTeamCount, activeMembersCount, totalTeamCommission } = useMemo(() => {
+    const summaryMembers = Array.isArray(summary?.members) ? summary.members : [];
+    const members: TeamMemberSummary[] =
+      liveReferrals.length > 0
+        ? liveReferrals.map((ref) => {
+            const found = summaryMembers.find((m) => m.uid === ref.uid);
+            return {
+              uid: ref.uid,
+              name: ref.name,
+              mobile: ref.mobile || ref.phone || '',
+              level: (ref.level as 'A' | 'B') || 'A',
+              volume: found?.volume || 0,
+              earnedCommission: found?.earnedCommission || 0,
+              createdAt: ref.joinedAt || 0,
+            };
+          })
+        : summaryMembers;
 
-  const totalTeamCount = Math.max(summary?.totalTeamCount || 0, displayMembers.length);
-  const liveActiveIds = new Set(
-    liveReferrals.filter((ref) => ref.status !== 'blocked').map((ref) => ref.uid)
-  );
-  const extraLevelBActiveCount = summaryMembers.filter(
-    (m) => m.level === 'B' && !liveReferrals.some((r) => r.uid === m.uid)
-  ).length;
-  const activeMembersCount =
-    liveReferrals.length > 0
-      ? liveActiveIds.size + extraLevelBActiveCount
-      : summaryMembers.length;
+    const totalCount = Math.max(summary?.totalTeamCount || 0, members.length);
+    const liveActiveIds = new Set(
+      liveReferrals.filter((ref) => ref.status !== 'blocked').map((ref) => ref.uid)
+    );
+    const extraLevelBActiveCount = summaryMembers.filter(
+      (m) => m.level === 'B' && !liveReferrals.some((r) => r.uid === m.uid)
+    ).length;
+    const activeCount =
+      liveReferrals.length > 0 ? liveActiveIds.size + extraLevelBActiveCount : summaryMembers.length;
 
-  const totalTeamCommission = Math.max(
-    summary?.totalTeamCommission || 0,
-    Number(user?.totalCommission || 0)
-  );
+    const commission = Math.max(
+      summary?.totalTeamCommission || 0,
+      Number(user?.totalCommission || 0)
+    );
+
+    return {
+      displayMembers: members,
+      totalTeamCount: totalCount,
+      activeMembersCount: activeCount,
+      totalTeamCommission: commission,
+    };
+  }, [summary, liveReferrals, user?.totalCommission]);
 
   return (
     <div className="space-y-4">
@@ -403,4 +425,4 @@ export function TeamTab({ user }: TeamTabProps) {
       </section>
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -52,7 +52,7 @@ interface HomeTabProps {
   onOpenVerifyRelease?: (marketOrder: MarketOrder) => void;
 }
 
-export function HomeTab({
+export const HomeTab = memo(function HomeTab({
   user,
   orders = [],
   transactions = [],
@@ -78,10 +78,19 @@ export function HomeTab({
   const [coinImgFailed, setCoinImgFailed] = useState(false);
   const [showTutorial, setShowTutorial] = useState(false);
 
-  const safeOrders = Array.isArray(orders) ? orders : [];
-  const safeSellerOrders = Array.isArray(sellerOrders) ? sellerOrders : [];
-  const safeBuyerSubmittedOrders = Array.isArray(buyerSubmittedOrders) ? buyerSubmittedOrders : [];
-  const safeOwnActiveMarketOrders = Array.isArray(ownActiveMarketOrders) ? ownActiveMarketOrders : [];
+  const safeOrders = useMemo(() => (Array.isArray(orders) ? orders : []), [orders]);
+  const safeSellerOrders = useMemo(
+    () => (Array.isArray(sellerOrders) ? sellerOrders : []),
+    [sellerOrders]
+  );
+  const safeBuyerSubmittedOrders = useMemo(
+    () => (Array.isArray(buyerSubmittedOrders) ? buyerSubmittedOrders : []),
+    [buyerSubmittedOrders]
+  );
+  const safeOwnActiveMarketOrders = useMemo(
+    () => (Array.isArray(ownActiveMarketOrders) ? ownActiveMarketOrders : []),
+    [ownActiveMarketOrders]
+  );
 
   const usdtRate = Number(settings?.usdtRateInr || 117);
   const bonusRatio = Number(settings?.commissionPercent || 2);
@@ -89,45 +98,101 @@ export function HomeTab({
   const frozenBalance = Number(user?.frozenBalance || 0);
   const appealHoldBalance = Number(user?.appealHoldBalance || 0);
 
-  const todayReceivedOrders = safeOrders.filter(
-    (o) =>
-      (o.type === 'BUY' || o.type === 'SELL' || o.type === 'sell_inr') &&
-      (o.status === 'approved' || o.status === 'completed') &&
-      isToday(o.approvedAt || o.createdAt)
+  const { todayReceivedCount, todayReceivedAmount, inTransactionCount } = useMemo(() => {
+    const received = safeOrders.filter(
+      (o) =>
+        (o.type === 'BUY' || o.type === 'SELL' || o.type === 'sell_inr') &&
+        (o.status === 'approved' || o.status === 'completed') &&
+        isToday(o.approvedAt || o.createdAt)
+    );
+    const amount = received.reduce((sum, o) => sum + Number(o.totalPayout || o.amount || 0), 0);
+    const activeCount = safeOrders.filter((o) =>
+      ['pending', 'locked', 'pending_payment', 'payment_submitted', 'under_appeal'].includes(
+        o.status
+      )
+    ).length;
+
+    return {
+      todayReceivedCount: received.length,
+      todayReceivedAmount: amount,
+      inTransactionCount:
+        (activeClaim ? 1 : 0) +
+        safeSellerOrders.length +
+        safeBuyerSubmittedOrders.length +
+        safeOwnActiveMarketOrders.length +
+        pinnedPendingBuyCount +
+        activeCount,
+    };
+  }, [
+    safeOrders,
+    activeClaim,
+    safeSellerOrders.length,
+    safeBuyerSubmittedOrders.length,
+    safeOwnActiveMarketOrders.length,
+    pinnedPendingBuyCount,
+  ]);
+
+  const sellerPendingRelease = useMemo(
+    () => safeSellerOrders.filter((o) => o.status === 'payment_submitted'),
+    [safeSellerOrders]
   );
-  const todayReceivedAmount = todayReceivedOrders.reduce(
-    (sum, o) => sum + Number(o.totalPayout || o.amount || 0),
-    0
+
+  const recentEntries = useMemo(() => {
+    const safeTransactions = Array.isArray(transactions) ? transactions : [];
+    const financialTransactions = safeTransactions.filter(
+      (tx) =>
+        ![
+          'user_login',
+          'upi_added',
+          'upi_removed',
+          'bank_added',
+          'bank_removed',
+          'referral_joined',
+        ].includes(tx.type)
+    );
+
+    if (financialTransactions.length > 0) {
+      return financialTransactions.slice(0, 5).map((tx) => ({
+        id: tx.id,
+        label: tx.message || tx.title,
+        status:
+          tx.status ||
+          (tx.type === 'order_rejected' || tx.type === 'admin_debit'
+            ? 'rejected'
+            : tx.amount > 0
+              ? 'approved'
+              : 'info'),
+        amount: Number(tx.amount || 0),
+        createdAt: Number(tx.createdAt || 0),
+      }));
+    }
+
+    return notifications.slice(0, 5).map((n) => ({
+      id: n.id,
+      label: n.message || n.title,
+      status: n.status,
+      amount: n.status === 'approved' ? Number(n.amount || 0) : 0,
+      createdAt: Number(n.createdAt || 0),
+    }));
+  }, [transactions, notifications]);
+
+  const slides = useMemo(
+    () => [
+      {
+        title: 'Invite user rewards',
+        subtitle: 'Earn 0.5% team commissions',
+        ctaLabel: 'GO',
+        onClick: onGoToTeam,
+      },
+      {
+        title: 'INR Market P2P Bonus',
+        subtitle: `Instant +${bonusRatio}% reward on every order`,
+        ctaLabel: 'GO',
+        onClick: onGoToDepositInr,
+      },
+    ],
+    [onGoToTeam, bonusRatio, onGoToDepositInr]
   );
-
-  const activeOrdersCount = safeOrders.filter(
-    (o) => ['pending', 'locked', 'pending_payment', 'payment_submitted', 'under_appeal'].includes(o.status)
-  ).length;
-
-  const inTransactionCount =
-    (activeClaim ? 1 : 0) +
-    safeSellerOrders.length +
-    safeBuyerSubmittedOrders.length +
-    safeOwnActiveMarketOrders.length +
-    pinnedPendingBuyCount +
-    activeOrdersCount;
-
-  const sellerPendingRelease = safeSellerOrders.filter((o) => o.status === 'payment_submitted');
-
-  const slides = [
-    {
-      title: 'Invite user rewards',
-      subtitle: 'Earn 0.5% team commissions',
-      ctaLabel: 'GO',
-      onClick: onGoToTeam,
-    },
-    {
-      title: 'INR Market P2P Bonus',
-      subtitle: `Instant +${bonusRatio}% reward on every order`,
-      ctaLabel: 'GO',
-      onClick: onGoToDepositInr,
-    },
-  ];
   const currentSlide = slides[bannerIndex] || slides[0];
 
   return (
@@ -361,7 +426,7 @@ export function HomeTab({
             <span className="text-xs text-slate-400">INR</span>
           </p>
           <p className="text-[11px] text-slate-400 tabular-nums">
-            {todayReceivedOrders.length} settled today
+            {todayReceivedCount} settled today
           </p>
         </div>
 
@@ -375,44 +440,17 @@ export function HomeTab({
       </section>
 
       {/* Live Recent Activity Feed */}
-      {(() => {
-        const safeTransactions = Array.isArray(transactions) ? transactions : [];
-        const financialTransactions = safeTransactions.filter(
-          (tx) => !['user_login', 'upi_added', 'upi_removed', 'bank_added', 'bank_removed', 'referral_joined'].includes(tx.type)
-        );
-        if (financialTransactions.length === 0 && notifications.length === 0) return null;
-        return (
-          <section className="glass-card rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F3E5AB]">
-                Recent Activity
-              </p>
-              <span className="text-[10px] text-slate-400 font-semibold">Live Sync</span>
-            </div>
+      {recentEntries.length > 0 && (
+        <section className="glass-card rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#F3E5AB]">
+              Recent Activity
+            </p>
+            <span className="text-[10px] text-slate-400 font-semibold">Live Sync</span>
+          </div>
 
-            <div className="space-y-2">
-              {(financialTransactions.length > 0
-                ? financialTransactions.slice(0, 5).map((tx) => ({
-                    id: tx.id,
-                    label: tx.message || tx.title,
-                    status:
-                      tx.status ||
-                      (tx.type === 'order_rejected' || tx.type === 'admin_debit'
-                        ? 'rejected'
-                        : tx.amount > 0
-                          ? 'approved'
-                          : 'info'),
-                    amount: Number(tx.amount || 0),
-                    createdAt: Number(tx.createdAt || 0),
-                  }))
-                : notifications.slice(0, 5).map((n) => ({
-                    id: n.id,
-                    label: n.message || n.title,
-                    status: n.status,
-                    amount: n.status === 'approved' ? Number(n.amount || 0) : 0,
-                    createdAt: Number(n.createdAt || 0),
-                  }))
-              ).map((entry) => {
+          <div className="space-y-2">
+            {recentEntries.map((entry) => {
               const isRejected = entry.status === 'rejected';
               const isPositive = entry.amount > 0 && !isRejected;
               return (
@@ -462,8 +500,7 @@ export function HomeTab({
             })}
           </div>
         </section>
-      );
-      })()}
+      )}
 
       {/* Tutorial Card */}
       <button
@@ -487,7 +524,7 @@ export function HomeTab({
 
       {/* Tutorial Modal */}
       {showTutorial && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[460px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <h3 className="text-base font-bold text-white">How iPay Works</h3>
@@ -550,4 +587,4 @@ export function HomeTab({
       )}
     </div>
   );
-}
+});

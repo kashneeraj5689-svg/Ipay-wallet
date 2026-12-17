@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeft,
@@ -74,7 +74,7 @@ interface MeTabProps {
   onLogout: () => void;
 }
 
-export function MeTab({
+export const MeTab = memo(function MeTab({
   user,
   paymentMethods,
   orders = [],
@@ -777,7 +777,7 @@ export function MeTab({
 
       {/* Edit Profile Modal */}
       {showEditProfile && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[440px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -820,7 +820,7 @@ export function MeTab({
 
       {/* Languages Modal */}
       {showLanguageModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[440px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Select Language</h3>
@@ -859,7 +859,7 @@ export function MeTab({
 
       {/* Google Authentication Modal */}
       {showGoogleAuthModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="w-full max-w-[440px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Google Authentication</h3>
@@ -895,4 +895,4 @@ export function MeTab({
       )}
     </div>
   );
-}
+});
