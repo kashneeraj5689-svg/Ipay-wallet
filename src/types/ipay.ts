@@ -145,6 +145,12 @@ export interface OrderRecord {
   buyerName?: string;
   buyerOrderId?: string;
   appealId?: string;
+  appealStatus?: 'pending' | 'resolved_buyer' | 'resolved_seller' | 'rejected' | string;
+  appealReason?: string;
+  appealProof?: string;
+  appealedAt?: number;
+  lockedAt?: number;
+  expiresAt?: number;
   referralCommissionCredited?: boolean;
   payoutMethod?: 'upi' | 'bank';
   payoutDetails?: string;
@@ -176,7 +182,10 @@ export interface MarketOrder {
   sellerOrderId?: string;
   claimedByUid: string;
   claimedByName: string;
+  buyerId?: string;
   claimedAt?: number;
+  lockedAt?: number;
+  expiresAt?: number;
   paymentSubmittedAt?: number;
   utrNumber: string;
   payerUpiId?: string;

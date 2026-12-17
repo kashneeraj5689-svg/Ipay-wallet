@@ -469,7 +469,7 @@ export function AdminOrders({
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          <StatusBadge status={order.status} />
+                          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
                           {order.isLateSubmission && <LateSubmissionBadge />}
                         </div>
                       </td>
@@ -617,6 +617,21 @@ export function AdminOrders({
                           Copy UPI
                         </button>
                       </div>
+                    )}
+                  </div>
+                )}
+                {(inspectOrder.appealReason || inspectOrder.appealStatus === 'pending') && (
+                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-amber-200 bg-amber-50/70 rounded-lg p-2.5 space-y-1">
+                    <p className="text-amber-800 font-bold text-[11px]">
+                      Appeal Status: {inspectOrder.appealStatus || 'Under Review'}
+                    </p>
+                    {inspectOrder.appealReason && (
+                      <p className="text-slate-700 text-xs">{inspectOrder.appealReason}</p>
+                    )}
+                    {inspectOrder.appealedAt && (
+                      <p className="text-[11px] text-slate-500">
+                        Appealed at: {formatDateTime(inspectOrder.appealedAt)}
+                      </p>
                     )}
                   </div>
                 )}

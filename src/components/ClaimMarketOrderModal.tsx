@@ -143,10 +143,11 @@ export function ClaimMarketOrderModal({
     }
   }, [activeUpis, selectedPayerUpiId]);
 
-  const deadline = useMemo(
-    () => Number(order.claimedAt || order.createdAt || fallbackClaimedAtRef.current) + CLAIM_EXPIRY_MS,
-    [order.claimedAt, order.createdAt]
-  );
+  const deadline = useMemo(() => {
+    if (order.expiresAt && order.expiresAt > 0) return Number(order.expiresAt);
+    if (order.lockedAt && order.lockedAt > 0) return Number(order.lockedAt) + CLAIM_EXPIRY_MS;
+    return Number(order.claimedAt || order.createdAt || fallbackClaimedAtRef.current) + CLAIM_EXPIRY_MS;
+  }, [order.expiresAt, order.lockedAt, order.claimedAt, order.createdAt]);
   const [secondsLeft, setSecondsLeft] = useState(() =>
     Math.max(0, Math.floor((deadline - Date.now()) / 1000))
   );
@@ -418,6 +419,48 @@ export function ClaimMarketOrderModal({
           </form>
         ) : (
           <form onSubmit={handleSubmit} className="overflow-y-auto p-5 space-y-4">
+            {/* Live 10-Minute Lock Countdown Banner */}
+            <div
+              className={`rounded-2xl p-3.5 border flex items-center justify-between gap-3 ${
+                secondsLeft <= 60
+                  ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
+                  : 'bg-[#D4AF37]/10 border-[#D4AF37]/30 text-[#F3E5AB]'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    secondsLeft <= 60 ? 'bg-rose-500/20 text-rose-400' : 'bg-[#D4AF37]/20 text-[#F3E5AB]'
+                  }`}
+                >
+                  <Clock className={`w-5 h-5 ${secondsLeft <= 60 ? 'animate-bounce' : 'animate-pulse'}`} />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <span>10-Minute Payment Timer</span>
+                    {secondsLeft <= 60 && (
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-500 text-white font-black">
+                        EXPIRING
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    Pay & submit UTR before 00:00 to lock earnings
+                  </p>
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <span
+                  className={`text-xl font-mono font-black tabular-nums tracking-wider ${
+                    secondsLeft <= 60 ? 'text-rose-400' : 'text-[#F3E5AB]'
+                  }`}
+                >
+                  {mins}:{secs}
+                </span>
+                <div className="text-[10px] text-slate-400 uppercase font-semibold">Remaining</div>
+              </div>
+            </div>
+
             {/* Locked Order Summary Card */}
             <div className="glass-card-strong rounded-2xl p-4 space-y-2.5">
               <div className="flex items-center justify-between text-xs text-slate-400">

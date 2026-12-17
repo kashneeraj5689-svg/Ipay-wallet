@@ -9,20 +9,26 @@ import {
 } from 'lucide-react';
 import type { OrderStatus } from '../types/ipay';
 
-export function StatusBadge({ status }: { status: OrderStatus }) {
+export function StatusBadge({
+  status,
+  appealStatus,
+}: {
+  status: OrderStatus;
+  appealStatus?: string;
+}) {
+  if (appealStatus === 'pending' || status === 'under_appeal') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-400/40 whitespace-nowrap shrink-0">
+        <ShieldAlert className="w-3 h-3 text-amber-400" />
+        Appeal Under Review
+      </span>
+    );
+  }
   if (status === 'approved' || status === 'completed') {
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/12 text-emerald-400 border border-emerald-400/35 whitespace-nowrap shrink-0">
         <CheckCircle2 className="w-3 h-3" />
         {status === 'completed' ? 'Completed' : 'Approved'}
-      </span>
-    );
-  }
-  if (status === 'under_appeal') {
-    return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-400/12 text-rose-400 border border-rose-400/35 whitespace-nowrap shrink-0">
-        <ShieldAlert className="w-3 h-3" />
-        Under Review (Held)
       </span>
     );
   }
@@ -52,9 +58,9 @@ export function StatusBadge({ status }: { status: OrderStatus }) {
   }
   if (status === 'expired') {
     return (
-      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-400/12 text-rose-400 border border-rose-400/35 whitespace-nowrap shrink-0">
+      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-400/40 whitespace-nowrap shrink-0">
         <AlertTriangle className="w-3 h-3" />
-        Expired
+        Failed - Time Expired
       </span>
     );
   }

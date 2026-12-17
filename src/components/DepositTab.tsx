@@ -320,9 +320,12 @@ export function DepositTab({
     return list;
   }, [marketOrders, user.uid, minAmount, maxAmount, sortOrder]);
 
-  const activeClaimRemainingMs = activeClaim
-    ? Math.max(0, Number(activeClaim.claimedAt || nowMs) + CLAIM_EXPIRY_MS - nowMs)
+  const activeClaimDeadline = activeClaim
+    ? activeClaim.expiresAt && activeClaim.expiresAt > 0
+      ? Number(activeClaim.expiresAt)
+      : Number(activeClaim.lockedAt || activeClaim.claimedAt || nowMs) + CLAIM_EXPIRY_MS
     : 0;
+  const activeClaimRemainingMs = activeClaim ? Math.max(0, activeClaimDeadline - nowMs) : 0;
   const activeClaimMins = String(Math.floor(activeClaimRemainingMs / 60000)).padStart(2, '0');
   const activeClaimSecs = String(Math.floor((activeClaimRemainingMs % 60000) / 1000)).padStart(
     2,

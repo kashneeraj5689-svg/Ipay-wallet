@@ -65,6 +65,7 @@ interface MeTabProps {
   onPreviewScreenshot: (url: string, subtitle?: string) => void;
   onSelectOrder: (order: OrderRecord) => void;
   onSubmitLateProof: (order: OrderRecord) => void;
+  onOpenExpiredAppeal?: (order: OrderRecord) => void;
   onOpenVerifyReleaseForOrder?: (order: OrderRecord) => void;
   onReleaseEscrowForOrder: (order: OrderRecord) => void;
   onOpenAppealForOrder: (order: OrderRecord) => void;
@@ -94,6 +95,7 @@ export function MeTab({
   onPreviewScreenshot,
   onSelectOrder,
   onSubmitLateProof,
+  onOpenExpiredAppeal,
   onOpenVerifyReleaseForOrder,
   onReleaseEscrowForOrder,
   onOpenAppealForOrder,
@@ -191,6 +193,7 @@ export function MeTab({
           onRefresh={onRefresh}
           onSelectOrder={onSelectOrder}
           onSubmitLateProof={onSubmitLateProof}
+          onOpenExpiredAppeal={onOpenExpiredAppeal}
           onOpenVerifyReleaseForOrder={onOpenVerifyReleaseForOrder}
           onReleaseEscrowForOrder={onReleaseEscrowForOrder}
           onOpenAppealForOrder={onOpenAppealForOrder}

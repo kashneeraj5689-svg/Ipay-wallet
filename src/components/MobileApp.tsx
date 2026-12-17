@@ -28,6 +28,7 @@ import {
   cancelOwnSellOrder,
   CLAIM_EXPIRY_MS,
   claimMarketOrder,
+  cleanupExpiredMarketOrders,
   expireClaimedMarketOrder,
   getBankAccount,
   getLocalCachedSettings,
@@ -73,6 +74,7 @@ import { OrderDetailModal } from './OrderDetailModal';
 import { ClaimMarketOrderModal } from './ClaimMarketOrderModal';
 import { LateProofModal } from './LateProofModal';
 import { AppealModal, type AppealTarget } from './AppealModal';
+import { ExpiredOrderAppealModal } from './ExpiredOrderAppealModal';
 import { SellInrModal } from './SellInrModal';
 import { VerifyReleaseModal, type VerifyReleaseTarget } from './VerifyReleaseModal';
 import type { OrderFilterOption } from './OrdersTab';
@@ -149,6 +151,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [verifyReleaseTarget, setVerifyReleaseTarget] = useState<VerifyReleaseTarget | null>(null);
   const [lateProofOrder, setLateProofOrder] = useState<OrderRecord | null>(null);
+  const [expiredAppealOrder, setExpiredAppealOrder] = useState<OrderRecord | null>(null);
   const [appealTarget, setAppealTarget] = useState<AppealTarget | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; subtitle?: string } | null>(null);
 
@@ -431,6 +434,10 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           setSellerOrders(pool.sellerOrders);
           setBuyerSubmittedOrders(pool.buyerSubmittedOrders);
 
+          if (pool.expiredOwnClaims.length > 0 && user) {
+            void cleanupExpiredMarketOrders(user).then(() => loadUserContext(user.uid, true));
+          }
+
           const newlySubmitted = pool.sellerOrders.filter(
             (item) =>
               item.status === 'payment_submitted' && !notifiedPaymentIdsRef.current.has(item.id)
@@ -515,7 +522,9 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
 
   useEffect(() => {
     if (!user || !activeClaim || showClaimModal) return;
-    const deadline = Number(activeClaim.claimedAt || Date.now()) + CLAIM_EXPIRY_MS;
+    const deadline = activeClaim.expiresAt
+      ? Number(activeClaim.expiresAt)
+      : Number(activeClaim.lockedAt || activeClaim.claimedAt || Date.now()) + CLAIM_EXPIRY_MS;
     const msLeft = Math.max(0, deadline - Date.now());
 
     const timer = window.setTimeout(() => {
@@ -913,6 +922,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               onPreviewScreenshot={(url, subtitle) => setPreviewImage({ url, subtitle })}
               onSelectOrder={setSelectedOrder}
               onSubmitLateProof={(order) => setLateProofOrder(order)}
+              onOpenExpiredAppeal={(order) => setExpiredAppealOrder(order)}
               onOpenVerifyReleaseForOrder={handleOpenVerifyReleaseFromOrderRecord}
               onReleaseEscrowForOrder={(order) =>
                 order.marketOrderId && handleReleaseEscrow(order.marketOrderId)
@@ -1081,6 +1091,10 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               setSelectedOrder(null);
               setLateProofOrder(order);
             }}
+            onOpenExpiredAppeal={(order) => {
+              setSelectedOrder(null);
+              setExpiredAppealOrder(order);
+            }}
             onOpenVerifyRelease={handleOpenVerifyReleaseFromOrderRecord}
             onReleaseEscrow={(order) =>
               order.marketOrderId && handleReleaseEscrow(order.marketOrderId)
@@ -1124,6 +1138,21 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                 prev.map((o) => (o.orderId === updatedOrder.orderId ? updatedOrder : o))
               );
               setLateProofOrder(null);
+              loadUserContext(user.uid, true);
+            }}
+          />
+        )}
+
+        {expiredAppealOrder && (
+          <ExpiredOrderAppealModal
+            order={expiredAppealOrder}
+            user={user}
+            onClose={() => setExpiredAppealOrder(null)}
+            onSubmitted={(updatedOrder) => {
+              setOrders((prev) =>
+                prev.map((o) => (o.orderId === updatedOrder.orderId ? updatedOrder : o))
+              );
+              setExpiredAppealOrder(null);
               loadUserContext(user.uid, true);
             }}
           />

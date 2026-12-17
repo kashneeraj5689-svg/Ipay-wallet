@@ -198,6 +198,12 @@
         "buyerName": { "type": "string", "maxLength": 100 },
         "buyerOrderId": { "type": "string", "maxLength": 128 },
         "appealId": { "type": "string", "maxLength": 128 },
+        "appealStatus": { "type": "string", "maxLength": 64 },
+        "appealReason": { "type": "string", "maxLength": 1000 },
+        "appealProof": { "type": "string", "maxLength": 900000 },
+        "appealedAt": { "type": "number" },
+        "lockedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
         "referralCommissionCredited": { "type": "boolean" }
       },
       "required": [
@@ -381,6 +387,9 @@
         "paymentScreenshot": { "type": "string", "maxLength": 900000 },
         "buyerOrderId": { "type": "string", "maxLength": 128 },
         "appealId": { "type": "string", "maxLength": 128 },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "lockedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
         "createdAt": { "type": "number" }
       },
       "required": ["amount", "commissionRate", "commissionAmount", "totalReturn", "upiId", "status", "createdAt"]

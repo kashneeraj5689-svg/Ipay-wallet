@@ -3110,6 +3110,16 @@ export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
   if (!uid) return [];
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
+
+  try {
+    const userRec = await getUserById(uid).catch(() => null);
+    if (userRec) {
+      await cleanupExpiredMarketOrders(userRec).catch(() => null);
+    }
+  } catch {
+    // Ignore non-fatal cleanup error
+  }
+
   try {
     const q = fsQuery(
       collection(firestoreDb, 'orders'),
@@ -3876,11 +3886,16 @@ export function buildPoolMarketOrdersSnapshot(
     if (isActiveMarketStatus(item.status)) {
       available.push(item);
     } else if (isLockedMarketStatus(item.status)) {
-      const elapsed = now - Number(item.claimedAt || item.createdAt || 0);
-      if (!isOwnSellOrder && item.claimedByUid === uid && elapsed < CLAIM_EXPIRY_MS) {
+      const lockTs = Number(item.lockedAt || item.claimedAt || item.createdAt || 0);
+      const isExpired =
+        (Boolean(item.expiresAt) && now >= Number(item.expiresAt)) ||
+        (lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS);
+      const isClaimedByUser = !isOwnSellOrder && (item.claimedByUid === uid || item.buyerId === uid);
+
+      if (isClaimedByUser && !isExpired) {
         if (!activeClaim) activeClaim = item;
-      } else if (elapsed >= CLAIM_EXPIRY_MS) {
-        if (item.claimedByUid === uid) {
+      } else if (isExpired) {
+        if (isClaimedByUser) {
           expiredOwnClaims.push(item);
         }
         available.push({
@@ -3888,6 +3903,9 @@ export function buildPoolMarketOrdersSnapshot(
           status: item.sellerUid ? 'active' : 'available',
           claimedByUid: '',
           claimedByName: '',
+          buyerId: '',
+          lockedAt: 0,
+          expiresAt: 0,
         });
       } else if (isOwnSellOrder) {
         sellerOrders.push(item);
@@ -3895,7 +3913,7 @@ export function buildPoolMarketOrdersSnapshot(
     } else if (item.status === 'payment_submitted' || item.status === 'under_appeal') {
       if (isOwnSellOrder) {
         sellerOrders.push(item);
-      } else if (item.claimedByUid === uid) {
+      } else if (item.claimedByUid === uid || item.buyerId === uid) {
         buyerSubmittedOrders.push(item);
       }
     }
@@ -3927,6 +3945,11 @@ export async function getPoolMarketOrdersForUser(uid: string): Promise<{
   sellerOrders: MarketOrder[];
   buyerSubmittedOrders: MarketOrder[];
 }> {
+  const userRecord = await getUserById(uid).catch(() => null);
+  if (userRecord) {
+    await cleanupExpiredMarketOrders(userRecord).catch(() => null);
+  }
+
   const all = await getAllMarketOrders();
   const {
     available,
@@ -3936,13 +3959,12 @@ export async function getPoolMarketOrdersForUser(uid: string): Promise<{
     expiredOwnClaims,
   } = buildPoolMarketOrdersSnapshot(all, uid);
 
-  if (expiredOwnClaims.length > 0) {
-    const userRecord = await getUserById(uid);
-    if (userRecord) {
-      await Promise.all(
-        expiredOwnClaims.map((item) => expireClaimedMarketOrder(item.id, userRecord, item).catch(() => null))
-      );
-    }
+  if (expiredOwnClaims.length > 0 && userRecord) {
+    await Promise.all(
+      expiredOwnClaims.map((item) =>
+        expireClaimedMarketOrder(item.id, userRecord, item).catch(() => null)
+      )
+    );
   }
 
   return { available, activeClaim, sellerOrders, buyerSubmittedOrders };
@@ -4075,9 +4097,11 @@ export async function claimMarketOrder(
 
       const isExpired =
         isLockedMarketStatus(current.status) &&
-        now - Number(current.claimedAt || current.createdAt || 0) >= CLAIM_EXPIRY_MS;
+        ((Boolean(current.expiresAt) && now >= Number(current.expiresAt)) ||
+          now - Number(current.lockedAt || current.claimedAt || current.createdAt || 0) >= CLAIM_EXPIRY_MS);
       const wasLockedByUser =
-        isLockedMarketStatus(current.status) && current.claimedByUid === user.uid;
+        isLockedMarketStatus(current.status) &&
+        (current.claimedByUid === user.uid || current.buyerId === user.uid);
 
       if (!isActiveMarketStatus(current.status) && !isExpired && !wasLockedByUser) {
         throw new Error('This order was just locked by another buyer. Please pick another order.');
@@ -4085,11 +4109,16 @@ export async function claimMarketOrder(
 
       const nextClaimedAt =
         wasLockedByUser && current.claimedAt && !isExpired ? current.claimedAt : now;
+      const lockedAt = nextClaimedAt;
+      const expiresAt = lockedAt + CLAIM_EXPIRY_MS;
       tx.update(itemRef, {
         status: 'locked',
         claimedByUid: user.uid,
         claimedByName: user.name,
         claimedAt: nextClaimedAt,
+        buyerId: user.uid,
+        lockedAt,
+        expiresAt,
       });
       lockedResult = {
         ...current,
@@ -4098,6 +4127,9 @@ export async function claimMarketOrder(
         claimedByUid: user.uid,
         claimedByName: user.name,
         claimedAt: nextClaimedAt,
+        buyerId: user.uid,
+        lockedAt,
+        expiresAt,
       };
     });
 
@@ -4122,11 +4154,17 @@ export async function releaseMarketOrder(marketOrderId: string, uid: string): Pr
       const snap = await tx.get(itemRef);
       if (!snap.exists()) return;
       const current = snap.data() as MarketOrder;
-      if (isLockedMarketStatus(current.status) && current.claimedByUid === uid) {
+      if (
+        isLockedMarketStatus(current.status) &&
+        (current.claimedByUid === uid || current.buyerId === uid)
+      ) {
         tx.update(itemRef, {
           status: current.sellerUid ? 'active' : 'available',
           claimedByUid: '',
           claimedByName: '',
+          buyerId: '',
+          lockedAt: 0,
+          expiresAt: 0,
         });
       }
     });
@@ -4690,8 +4728,12 @@ export async function resolveAppeal(input: {
       );
 
       const heldAmount = Number(appeal.amount || 0);
+      const isEscrowDispute = Boolean(
+        marketItem &&
+          (marketItem.status === 'under_appeal' || marketItem.appealId === input.appealId)
+      );
 
-      if (sellerRef && sellerSnap?.exists()) {
+      if (isEscrowDispute && sellerRef && sellerSnap?.exists()) {
         const sellerData = normalizeUserRecord(
           sellerRef.id,
           sellerSnap.data() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -4767,7 +4809,7 @@ export async function resolveAppeal(input: {
         );
       }
 
-      if (marketRef && marketItem) {
+      if (isEscrowDispute && marketRef && marketItem) {
         tx.update(marketRef, {
           status: input.resolution === 'resolved_buyer' ? 'completed' : 'cancelled',
         });
@@ -4779,6 +4821,7 @@ export async function resolveAppeal(input: {
         if (item.snap.exists()) {
           tx.update(item.ref, {
             status: nextOrderStatus,
+            appealStatus: input.resolution,
             ...(input.resolution === 'resolved_buyer' ? { approvedAt: now } : { rejectedAt: now }),
           });
         }
@@ -4847,13 +4890,15 @@ export async function expireClaimedMarketOrder(
       if (
         marketSnap.exists() &&
         marketItem &&
-        isLockedMarketStatus(marketItem.status) &&
-        marketItem.claimedByUid === user.uid
+        isLockedMarketStatus(marketItem.status)
       ) {
         tx.update(marketRef, {
           status: marketItem.sellerUid ? 'active' : 'available',
           claimedByUid: '',
           claimedByName: '',
+          buyerId: '',
+          lockedAt: 0,
+          expiresAt: 0,
         });
       }
 
@@ -4881,8 +4926,11 @@ export async function expireClaimedMarketOrder(
         createdAt: now,
         marketOrderId,
         marketClaimedAt: claimTs || now,
+        lockedAt: claimTs || now,
+        expiresAt: (claimTs || now) + CLAIM_EXPIRY_MS,
         sellerUid: marketItem.sellerUid || undefined,
         sellerOrderId: marketItem.sellerOrderId || undefined,
+        rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
       });
 
       tx.set(doc(firestoreDb, 'orders', expOrderId), stripUndefined({ orderId: expOrderId, ...orderBody }));
@@ -4898,6 +4946,174 @@ export async function expireClaimedMarketOrder(
       handleFirestoreError(err, OperationType.WRITE, `marketOrders/${marketOrderId}`);
     }
     throw new Error(getReadableFirebaseError(err, 'Unable to expire claimed order.'));
+  }
+}
+
+export async function cleanupExpiredMarketOrders(
+  currentUser?: UserRecord | null
+): Promise<void> {
+  try {
+    await waitForAuthReady();
+    const firestoreDb = getFirestoreDb();
+    const all = await getAllMarketOrders();
+    const now = Date.now();
+
+    for (const item of all) {
+      if (!isLockedMarketStatus(item.status)) continue;
+      const lockTs = Number(item.lockedAt || item.claimedAt || item.createdAt || 0);
+      const isExpired =
+        (Boolean(item.expiresAt) && now >= Number(item.expiresAt)) ||
+        (lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS);
+      if (!isExpired) continue;
+
+      if (
+        currentUser &&
+        (item.claimedByUid === currentUser.uid || item.buyerId === currentUser.uid)
+      ) {
+        await expireClaimedMarketOrder(item.id, currentUser, item).catch(() => null);
+      } else {
+        try {
+          const itemRef = doc(firestoreDb, 'marketOrders', item.id);
+          await updateDoc(itemRef, {
+            status: item.sellerUid ? 'active' : 'available',
+            claimedByUid: '',
+            claimedByName: '',
+            buyerId: '',
+            lockedAt: 0,
+            expiresAt: 0,
+          });
+        } catch {
+          // Ignore if already unlocked or handled concurrently
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('cleanupExpiredMarketOrders error:', err);
+  }
+}
+
+export async function submitExpiredOrderAppeal(input: {
+  orderId: string;
+  user: UserRecord;
+  reason: string;
+  utrNumber?: string;
+  proofImageBase64?: string;
+  bankName?: string;
+}): Promise<OrderRecord> {
+  const reason = (input.reason || '').trim();
+  const utrNumber = (input.utrNumber || '').trim().toUpperCase();
+  const screenshot = (input.proofImageBase64 || '').trim();
+  const bankName = (input.bankName || 'UPI').trim();
+
+  if (reason.length < 5) {
+    throw new Error('Please enter a clear reason for your appeal (at least 5 characters).');
+  }
+  if (utrNumber && !/^[A-Za-z0-9]{6,30}$/.test(utrNumber)) {
+    throw new Error('Please enter a valid UTR / Reference number (6-30 alphanumeric characters).');
+  }
+  if (screenshot && screenshot.length > 890000) {
+    throw new Error('Payment screenshot is too large. Please upload a smaller image.');
+  }
+
+  await waitForAuthReady();
+  const firestoreDb = getFirestoreDb();
+  const now = Date.now();
+  const appealId = generateId('APL');
+  let updatedOrder: OrderRecord | null = null;
+
+  try {
+    await runFirestoreTransaction(firestoreDb, async (tx) => {
+      const orderRef = doc(firestoreDb, 'orders', input.orderId);
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) {
+        throw new Error('Order not found.');
+      }
+      const existing = snap.data() as Omit<OrderRecord, 'orderId'>;
+      if (existing.uid !== input.user.uid) {
+        throw new Error('Unauthorized order access.');
+      }
+
+      const nextUtr = utrNumber || existing.utrNumber || '';
+      const nextProof =
+        screenshot || existing.proofImageBase64 || existing.paymentScreenshot || '';
+
+      const updates: Partial<OrderRecord> = {
+        status: 'under_appeal',
+        appealStatus: 'pending',
+        appealReason: reason,
+        appealProof: nextProof,
+        appealedAt: now,
+        appealId,
+      };
+
+      if (nextUtr) {
+        updates.utrNumber = nextUtr;
+      }
+      if (nextProof) {
+        updates.proofImageBase64 = nextProof;
+        updates.paymentScreenshot = nextProof;
+        updates.isLateSubmission = true;
+        updates.lateSubmittedAt = now;
+      }
+
+      tx.update(orderRef, stripUndefined(updates));
+
+      const appealBody: Omit<AppealRecord, 'id'> = {
+        orderId: input.orderId,
+        marketOrderId: existing.marketOrderId || input.orderId,
+        buyerId: input.user.uid,
+        buyerName: input.user.name,
+        buyerMobile: input.user.mobile,
+        sellerId: existing.sellerUid || '',
+        sellerName: existing.sellerName || '',
+        sellerMobile: '',
+        filedByUid: input.user.uid,
+        filedByRole: 'buyer',
+        amount: Number(existing.amount || 0),
+        commissionAmount: Number(existing.commissionAmount || 0),
+        totalReturn: Number(existing.totalPayout || existing.amount),
+        bankName,
+        utrNumber: nextUtr || 'NONE_SUBMITTED',
+        screenshotUrl: nextProof || '',
+        videoProofUrl: '',
+        reason,
+        orderCreatedAt: Number(existing.createdAt || now),
+        paymentSubmittedAt: now,
+        appealCreatedAt: now,
+        status: 'open',
+      };
+
+      tx.set(
+        doc(firestoreDb, 'appeals', appealId),
+        stripUndefined({ id: appealId, ...appealBody })
+      );
+
+      updatedOrder = {
+        ...existing,
+        orderId: input.orderId,
+        ...updates,
+      };
+    });
+
+    if (!updatedOrder) {
+      throw new Error('Could not submit appeal.');
+    }
+
+    const finalOrder: OrderRecord = updatedOrder;
+    const store = readLocalStore();
+    if (store.orders[input.orderId]) {
+      const { orderId: _oid, ...rest } = finalOrder;
+      void _oid;
+      store.orders[input.orderId] = rest;
+    }
+    writeLocalStore(store);
+
+    return finalOrder;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${input.orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to submit order appeal.'));
   }
 }
 

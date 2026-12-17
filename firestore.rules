@@ -149,6 +149,12 @@ service cloud.firestore {
         'buyerName',
         'buyerOrderId',
         'appealId',
+        'appealStatus',
+        'appealReason',
+        'appealProof',
+        'appealedAt',
+        'lockedAt',
+        'expiresAt',
         'referralCommissionCredited',
         'payoutMethod',
         'payoutDetails'
@@ -197,6 +203,12 @@ service cloud.firestore {
       (!('buyerName' in data) || (data.buyerName is string && data.buyerName.size() <= 100)) &&
       (!('buyerOrderId' in data) || (data.buyerOrderId is string && data.buyerOrderId.size() <= 128)) &&
       (!('appealId' in data) || (data.appealId is string && data.appealId.size() <= 128)) &&
+      (!('appealStatus' in data) || (data.appealStatus is string && data.appealStatus.size() <= 64)) &&
+      (!('appealReason' in data) || (data.appealReason is string && data.appealReason.size() <= 1000)) &&
+      (!('appealProof' in data) || (data.appealProof is string && data.appealProof.size() <= 900000)) &&
+      (!('appealedAt' in data) || data.appealedAt is number) &&
+      (!('lockedAt' in data) || data.lockedAt is number) &&
+      (!('expiresAt' in data) || data.expiresAt is number) &&
       (!('referralCommissionCredited' in data) || data.referralCommissionCredited is bool);
     }
 
@@ -377,6 +389,9 @@ service cloud.firestore {
         'paymentScreenshot',
         'buyerOrderId',
         'appealId',
+        'buyerId',
+        'lockedAt',
+        'expiresAt',
         'createdAt'
       ]) &&
       (!('id' in data) || (data.id is string && data.id.size() <= 128)) &&
@@ -412,6 +427,9 @@ service cloud.firestore {
       (!('paymentScreenshot' in data) || (data.paymentScreenshot is string && data.paymentScreenshot.size() <= 900000)) &&
       (!('buyerOrderId' in data) || (data.buyerOrderId is string && data.buyerOrderId.size() <= 128)) &&
       (!('appealId' in data) || (data.appealId is string && data.appealId.size() <= 128)) &&
+      (!('buyerId' in data) || (data.buyerId is string && data.buyerId.size() <= 128)) &&
+      (!('lockedAt' in data) || data.lockedAt is number) &&
+      (!('expiresAt' in data) || data.expiresAt is number) &&
       data.createdAt is number && data.createdAt > 0;
     }
 
@@ -586,7 +604,7 @@ service cloud.firestore {
           incoming().amount == existing().amount &&
           incoming().createdAt == existing().createdAt &&
           (
-            (existing().uid == request.auth.uid && existing().status == 'expired' && incoming().status == 'pending') ||
+            (existing().uid == request.auth.uid && existing().status == 'expired' && incoming().status in ['pending', 'under_appeal', 'expired']) ||
             (existing().uid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal', 'cancelled']) ||
             (existing().uid == request.auth.uid && existing().type in ['SELL', 'sell_inr'] && existing().status == 'payment_submitted' && incoming().status in ['completed', 'approved']) ||
             (existing().sellerUid == request.auth.uid && existing().status in ['pending', 'payment_submitted'] && incoming().status in ['payment_submitted', 'under_appeal', 'completed', 'approved']) ||
@@ -697,8 +715,15 @@ service cloud.firestore {
           incoming().totalReturn == existing().totalReturn &&
           incoming().createdAt == existing().createdAt &&
           (
-            (existing().status in ['active', 'available'] && incoming().status == 'locked' && incoming().claimedByUid == request.auth.uid) ||
-            (existing().status in ['locked', 'pending_payment', 'claimed'] && existing().claimedByUid == request.auth.uid && incoming().status in ['active', 'available', 'payment_submitted', 'completed']) ||
+            (existing().status in ['active', 'available'] && incoming().status == 'locked' && (incoming().claimedByUid == request.auth.uid || (('buyerId' in incoming()) && incoming().buyerId == request.auth.uid))) ||
+            (existing().status in ['locked', 'pending_payment', 'claimed'] && (
+              existing().claimedByUid == request.auth.uid ||
+              (('buyerId' in existing()) && existing().buyerId == request.auth.uid) ||
+              (!('claimedByUid' in existing()) || existing().claimedByUid == '') ||
+              (('expiresAt' in existing() && existing().expiresAt <= request.time.toMillis()) ||
+               ('claimedAt' in existing() && existing().claimedAt + 600000 <= request.time.toMillis()) ||
+               ('lockedAt' in existing() && existing().lockedAt + 600000 <= request.time.toMillis()))
+            ) && incoming().status in ['active', 'available', 'payment_submitted', 'completed']) ||
             (existing().sellerUid == request.auth.uid && existing().status in ['active', 'available'] && incoming().status in ['cancelled', 'under_appeal']) ||
             (existing().sellerUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status in ['completed', 'under_appeal']) ||
             (existing().claimedByUid == request.auth.uid && existing().status == 'payment_submitted' && incoming().status == 'under_appeal')

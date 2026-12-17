@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   ReceiptText,
   RefreshCw,
-  Upload,
   ShieldCheck,
   ShieldAlert,
   XCircle,
@@ -32,6 +31,7 @@ interface OrdersTabProps {
   onRefresh: () => void;
   onSelectOrder: (order: OrderRecord) => void;
   onSubmitLateProof: (order: OrderRecord) => void;
+  onOpenExpiredAppeal?: (order: OrderRecord) => void;
   onOpenVerifyReleaseForOrder?: (order: OrderRecord) => void;
   onReleaseEscrowForOrder: (order: OrderRecord) => void;
   onOpenAppealForOrder: (order: OrderRecord) => void;
@@ -58,6 +58,7 @@ export function OrdersTab({
   onRefresh,
   onSelectOrder,
   onSubmitLateProof,
+  onOpenExpiredAppeal,
   onOpenVerifyReleaseForOrder,
   onReleaseEscrowForOrder,
   onOpenAppealForOrder,
@@ -80,11 +81,17 @@ export function OrdersTab({
       ? safeOrders
       : filter === 'approved'
         ? safeOrders.filter((order) => order.status === 'approved' || order.status === 'completed')
-        : safeOrders.filter((order) => order.status === filter);
+        : filter === 'under_appeal'
+          ? safeOrders.filter(
+              (order) => order.status === 'under_appeal' || order.appealStatus === 'pending'
+            )
+          : safeOrders.filter((order) => order.status === filter);
 
   const expiredCount = safeOrders.filter((o) => o.status === 'expired').length;
   const actionCount = safeOrders.filter((o) => o.status === 'payment_submitted').length;
-  const appealCount = safeOrders.filter((o) => o.status === 'under_appeal').length;
+  const appealCount = safeOrders.filter(
+    (o) => o.status === 'under_appeal' || o.appealStatus === 'pending'
+  ).length;
 
   return (
     <div className="space-y-4">
@@ -212,7 +219,7 @@ export function OrdersTab({
                           <span className="text-sm font-bold text-white">
                             {order.type === 'BUY' ? 'Buy INR' : 'Sell / Payout'}
                           </span>
-                          <StatusBadge status={order.status} />
+                          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
                           {order.isLateSubmission && <LateSubmissionBadge />}
                         </div>
                         <p className="text-[11px] font-mono text-slate-400 mt-0.5 truncate">
@@ -235,8 +242,11 @@ export function OrdersTab({
 
                   <div className="mt-3 pt-2.5 border-t border-[#D4AF37]/15 flex items-center justify-between text-[11px] text-slate-400 gap-2">
                     <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
-                    {order.status === 'under_appeal' ? (
-                      <span className="text-rose-400 font-semibold">Under Dispute Review</span>
+                    {order.appealStatus === 'pending' || order.status === 'under_appeal' ? (
+                      <span className="text-amber-300 font-semibold flex items-center gap-1">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                        Appeal Under Review
+                      </span>
                     ) : order.utrNumber ? (
                       <span className="font-mono text-slate-200 truncate">
                         UTR: {order.utrNumber}
@@ -309,16 +319,32 @@ export function OrdersTab({
                   </div>
                 )}
 
-                {order.status === 'expired' && (
+                {order.status === 'expired' && order.appealStatus !== 'pending' && (
                   <div className="px-4 pb-3.5 pt-0">
                     <button
                       type="button"
-                      onClick={() => onSubmitLateProof(order)}
-                      className="w-full min-h-[42px] px-3.5 rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      onClick={() =>
+                        onOpenExpiredAppeal
+                          ? onOpenExpiredAppeal(order)
+                          : onSubmitLateProof(order)
+                      }
+                      className="w-full min-h-[42px] px-3.5 rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      Paid Late? Submit Proof
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      Appeal Order
                     </button>
+                  </div>
+                )}
+
+                {(order.appealStatus === 'pending' ||
+                  (order.status === 'under_appeal' &&
+                    !isSellerVerifying &&
+                    !isBuyerWaitingRelease)) && (
+                  <div className="px-4 pb-3.5 pt-0">
+                    <div className="w-full py-2.5 px-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                      Appeal Under Review (Held & Investigating)
+                    </div>
                   </div>
                 )}
               </div>

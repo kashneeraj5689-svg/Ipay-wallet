@@ -1,4 +1,4 @@
-import { AlertTriangle, ShieldAlert, ShieldCheck, Upload, X, XCircle } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
 import type { OrderRecord } from '../types/ipay';
 import { formatDateTime, formatINR, isValidSafeImageUrl } from '../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from './StatusBadge';
@@ -10,6 +10,7 @@ interface OrderDetailModalProps {
   canCancelActiveSell?: boolean;
   onClose: () => void;
   onSubmitLateProof?: (order: OrderRecord) => void;
+  onOpenExpiredAppeal?: (order: OrderRecord) => void;
   onOpenVerifyRelease?: (order: OrderRecord) => void;
   onReleaseEscrow?: (order: OrderRecord) => void;
   onOpenAppeal?: (order: OrderRecord) => void;
@@ -23,6 +24,7 @@ export function OrderDetailModal({
   canCancelActiveSell,
   onClose,
   onSubmitLateProof,
+  onOpenExpiredAppeal,
   onOpenVerifyRelease,
   onReleaseEscrow,
   onOpenAppeal,
@@ -69,41 +71,50 @@ export function OrderDetailModal({
               </p>
             </div>
             <div className="flex flex-col items-end gap-1.5">
-              <StatusBadge status={order.status} />
+              <StatusBadge status={order.status} appealStatus={order.appealStatus} />
               {order.isLateSubmission && <LateSubmissionBadge />}
             </div>
           </div>
 
-          {order.status === 'under_appeal' && (
-            <div className="rounded-xl bg-rose-500/12 border border-rose-400/40 p-3.5 flex items-start gap-2 text-xs text-rose-300">
-              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-              <p>
-                <span className="font-bold text-rose-400">Under Review (Balance Held):</span> This
-                disputed order remains protected until support reviews the submitted proof and
-                resolves the case.
-              </p>
+          {(order.appealStatus === 'pending' || order.status === 'under_appeal') && (
+            <div className="rounded-xl bg-amber-500/12 border border-amber-400/40 p-3.5 flex items-start gap-2.5 text-xs text-amber-200">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <div>
+                <p className="font-bold text-amber-300">Appeal Under Review</p>
+                <p className="mt-0.5 text-slate-300">
+                  {order.appealReason ||
+                    'This order appeal is currently under review by our support team. Funds remain held safely until resolution.'}
+                </p>
+                {order.appealedAt && (
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Appealed: {formatDateTime(order.appealedAt)}
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
-          {order.status === 'expired' && (
+          {order.status === 'expired' && order.appealStatus !== 'pending' && (
             <div className="rounded-xl bg-rose-500/12 border border-rose-400/40 p-3.5 space-y-3">
               <div className="flex items-start gap-2 text-xs text-rose-300">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                 <p>
                   This order expired because proof was not submitted within the 10-minute window.
-                  If you already completed the UPI payment, submit your UTR and screenshot below.
+                  If you already transferred funds, file an appeal with your UTR and payment receipt.
                 </p>
               </div>
-              {onSubmitLateProof && (
-                <button
-                  type="button"
-                  onClick={() => onSubmitLateProof(order)}
-                  className="w-full min-h-[42px] rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Paid Late? Submit Proof
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenExpiredAppeal
+                    ? onOpenExpiredAppeal(order)
+                    : onSubmitLateProof?.(order)
+                }
+                className="w-full min-h-[42px] rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Appeal Order
+              </button>
             </div>
           )}
 
