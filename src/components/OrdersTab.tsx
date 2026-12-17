@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Loader2,
   ReceiptText,
   RefreshCw,
   ShieldCheck,
@@ -27,8 +28,11 @@ interface OrdersTabProps {
   refreshing: boolean;
   releasingOrderId: string | null;
   cancellingOrderId: string | null;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
   initialFilterRequest?: { filter: OrderFilterOption; nonce: number } | null;
   onRefresh: () => void;
+  onLoadMoreOrders?: () => void;
   onSelectOrder: (order: OrderRecord) => void;
   onSubmitLateProof: (order: OrderRecord) => void;
   onOpenExpiredAppeal?: (order: OrderRecord) => void;
@@ -240,8 +244,11 @@ export const OrdersTab = memo(function OrdersTab({
   refreshing,
   releasingOrderId,
   cancellingOrderId,
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
   initialFilterRequest,
   onRefresh,
+  onLoadMoreOrders,
   onSelectOrder,
   onSubmitLateProof,
   onOpenExpiredAppeal,
@@ -387,6 +394,24 @@ export const OrdersTab = memo(function OrdersTab({
             );
           })}
         </div>
+      )}
+
+      {hasMoreOrders && onLoadMoreOrders && (
+        <button
+          type="button"
+          onClick={onLoadMoreOrders}
+          disabled={loadingMoreOrders}
+          className="w-full min-h-[42px] rounded-xl glass-card hover:border-[#D4AF37]/45 disabled:opacity-60 text-xs font-bold text-[#F3E5AB] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+        >
+          {loadingMoreOrders ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Loading older orders...
+            </>
+          ) : (
+            'Load More Orders'
+          )}
+        </button>
       )}
     </div>
   );

@@ -1,5 +1,7 @@
-import { AlertTriangle, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertTriangle, Loader2, ShieldAlert, ShieldCheck, X, XCircle } from 'lucide-react';
 import type { OrderRecord } from '../types/ipay';
+import { fetchMarketOrderProofMedia, fetchOrderProofMedia } from '../lib/database';
 import { formatDateTime, formatINR, isValidSafeImageUrl } from '../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from './StatusBadge';
 
@@ -30,7 +32,59 @@ export function OrderDetailModal({
   onOpenAppeal,
   onCancelSellOrder,
 }: OrderDetailModalProps) {
-  const screenshot = order.paymentScreenshot || order.proofImageBase64;
+  const inlineScreenshot = order.paymentScreenshot || order.proofImageBase64 || '';
+  const [lazyScreenshot, setLazyScreenshot] = useState('');
+  const [loadingProof, setLoadingProof] = useState(false);
+
+  useEffect(() => {
+    setLazyScreenshot('');
+    if (inlineScreenshot) {
+      setLoadingProof(false);
+      return;
+    }
+    const mightHaveProof = Boolean(
+      order.hasProof ||
+        order.status === 'payment_submitted' ||
+        order.isLateSubmission ||
+        order.appealStatus === 'pending'
+    );
+    if (!mightHaveProof) {
+      setLoadingProof(false);
+      return;
+    }
+    let active = true;
+    setLoadingProof(true);
+    fetchOrderProofMedia(order.orderId)
+      .then(async (media) => {
+        let resolved = media.paymentScreenshot || media.proofImageBase64 || media.appealProof || '';
+        if (!resolved && order.marketOrderId) {
+          const marketMedia = await fetchMarketOrderProofMedia(order.marketOrderId).catch(() => null);
+          resolved = marketMedia?.paymentScreenshot || marketMedia?.proofImageBase64 || '';
+        }
+        if (active && resolved) {
+          setLazyScreenshot(resolved);
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal proof fetch error
+      })
+      .finally(() => {
+        if (active) setLoadingProof(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    order.orderId,
+    order.marketOrderId,
+    order.hasProof,
+    order.status,
+    order.isLateSubmission,
+    order.appealStatus,
+    inlineScreenshot,
+  ]);
+
+  const screenshot = inlineScreenshot || lazyScreenshot;
   const isSellType = order.type === 'SELL' || order.type === 'sell_inr';
   const canSellerRelease =
     isSellType &&
@@ -216,18 +270,26 @@ export function OrderDetailModal({
             )}
           </div>
 
-          {screenshot && isValidSafeImageUrl(screenshot) && (
-            <div>
-              <p className="text-xs font-semibold text-slate-300 mb-2">Payment Screenshot Proof</p>
-              <div className="rounded-xl glass-card p-2">
-                <img
-                  src={screenshot}
-                  alt="Payment screenshot"
-                  referrerPolicy="no-referrer"
-                  className="w-full max-h-64 object-contain rounded-lg bg-white"
-                />
-              </div>
+          {loadingProof ? (
+            <div className="rounded-xl glass-card p-5 flex items-center justify-center gap-2 text-xs text-slate-300">
+              <Loader2 className="w-4 h-4 animate-spin text-[#F3E5AB]" />
+              Loading payment screenshot...
             </div>
+          ) : (
+            screenshot &&
+            isValidSafeImageUrl(screenshot) && (
+              <div>
+                <p className="text-xs font-semibold text-slate-300 mb-2">Payment Screenshot Proof</p>
+                <div className="rounded-xl glass-card p-2">
+                  <img
+                    src={screenshot}
+                    alt="Payment screenshot"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-64 object-contain rounded-lg bg-white"
+                  />
+                </div>
+              </div>
+            )
           )}
 
           {(canSellerRelease || canFileAppeal || (canCancelActiveSell && onCancelSellOrder)) && (

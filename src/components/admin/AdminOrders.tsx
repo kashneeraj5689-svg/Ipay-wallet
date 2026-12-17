@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Image as ImageIcon,
@@ -21,7 +21,12 @@ import type {
   PaymentMethodUpi,
   UserPaymentMethods,
 } from '../../types/ipay';
-import { approveOrder, rejectOrder } from '../../lib/database';
+import {
+  approveOrder,
+  fetchMarketOrderProofMedia,
+  fetchOrderProofMedia,
+  rejectOrder,
+} from '../../lib/database';
 import { copyText, formatDateTime, formatINR, isValidSafeImageUrl } from '../../lib/utils';
 import { LateSubmissionBadge, StatusBadge } from '../StatusBadge';
 import { useToast } from '../Toast';
@@ -30,6 +35,9 @@ interface AdminOrdersProps {
   orders: OrderRecord[];
   bankAccounts: Record<string, BankAccount>;
   paymentMethodsMap?: Record<string, UserPaymentMethods>;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
+  onLoadMoreOrders?: () => void;
   onUpdated: () => Promise<void>;
 }
 
@@ -110,17 +118,268 @@ function resolveUserMethods(
   };
 }
 
-export function AdminOrders({
+const isActionableStatus = (status: OrderStatus) =>
+  status === 'pending' || status === 'payment_submitted';
+
+interface QrModalPayload {
+  order: OrderRecord;
+  upiId: string;
+  holderName?: string;
+  qrUrl: string;
+  bankSummary?: string;
+}
+
+interface AdminOrderRowProps {
+  order: OrderRecord;
+  methods: UserPaymentMethods;
+  busy: boolean;
+  hasAnyProcessing: boolean;
+  onCopy: (value: string, label: string) => void;
+  onOpenProof: (order: OrderRecord) => void;
+  onInspect: (order: OrderRecord) => void;
+  onOpenQr: (payload: QrModalPayload) => void;
+  onApprove: (order: OrderRecord) => void;
+  onReject: (order: OrderRecord) => void;
+}
+
+const AdminOrderRow = memo(function AdminOrderRow({
+  order,
+  methods,
+  busy,
+  hasAnyProcessing,
+  onCopy,
+  onOpenProof,
+  onInspect,
+  onOpenQr,
+  onApprove,
+  onReject,
+}: AdminOrderRowProps) {
+  const primaryUpi = order.payerUpiId || methods.upi[0]?.upiId || '';
+  const primaryBank = methods.bank[0];
+  const primaryQrUpi = methods.upi.find((u) => u.qrBase64 && isValidSafeImageUrl(u.qrBase64));
+  const hasOrderProof = Boolean(
+    order.hasProof ||
+      isValidSafeImageUrl(order.proofImageBase64) ||
+      isValidSafeImageUrl(order.paymentScreenshot)
+  );
+
+  return (
+    <tr className="hover:bg-slate-50/70 align-top">
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-mono text-xs font-semibold text-[#0F172A]">{order.orderId}</p>
+        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+          {formatDateTime(order.createdAt)}
+        </p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-semibold text-[#0F172A]">{order.userName}</p>
+        <p className="text-xs font-mono text-slate-500">{order.userMobile}</p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <span
+          className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${
+            order.type === 'BUY' ? 'bg-blue-50 text-[#1E40AF]' : 'bg-slate-100 text-[#0F172A]'
+          }`}
+        >
+          {order.type === 'sell_inr' ? 'SELL INR' : order.type}
+        </span>
+        {order.sellerOrderId && (
+          <p className="text-[10px] font-semibold text-[#1E40AF] mt-1">P2P Match</p>
+        )}
+        {(order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld && (
+          <p className="text-[10px] font-semibold text-slate-500 mt-1">Direct Payout</p>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(order.amount)}
+      </td>
+      <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums whitespace-nowrap">
+        {order.type === 'BUY' ? (
+          <span className="text-[#10B981]">
+            +{formatINR(order.commissionAmount)} ({order.commissionRate}%)
+          </span>
+        ) : (
+          <span className="text-slate-500 text-xs font-sans">0% (1:1 Payout)</span>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(order.totalPayout)}
+      </td>
+      <td className="py-3.5 px-4 min-w-[240px]">
+        {order.type === 'BUY' ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono text-xs text-slate-700">
+                UTR: {order.utrNumber || '—'}
+              </span>
+              {order.utrNumber && (
+                <button
+                  type="button"
+                  onClick={() => onCopy(order.utrNumber, 'UTR')}
+                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+              )}
+              {hasOrderProof && (
+                <button
+                  type="button"
+                  onClick={() => onOpenProof(order)}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[#1E40AF]" />
+                  Proof
+                </button>
+              )}
+            </div>
+            {primaryUpi && (
+              <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                <span className="text-slate-500">User UPI:</span>
+                <span className="font-mono font-semibold text-[#1E40AF]">{primaryUpi}</span>
+                <button
+                  type="button"
+                  onClick={() => onCopy(primaryUpi, 'UPI ID')}
+                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-1.5 text-xs">
+            {order.payoutDetails && (
+              <p className="text-[11px] font-semibold text-[#0F172A]">{order.payoutDetails}</p>
+            )}
+            {primaryUpi ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-mono font-semibold text-[#1E40AF]">{primaryUpi}</span>
+                <button
+                  type="button"
+                  onClick={() => onCopy(primaryUpi, 'UPI ID')}
+                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+                {methods.upi.length > 1 && (
+                  <span className="text-[10px] text-slate-500">+{methods.upi.length - 1} more</span>
+                )}
+              </div>
+            ) : (
+              <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+                No UPI Linked
+              </span>
+            )}
+            {primaryBank && (
+              <p className="text-[11px] text-slate-500 font-mono">
+                {primaryBank.bankName} · A/C {primaryBank.accountNumber} · {primaryBank.ifsc}
+              </p>
+            )}
+            {primaryQrUpi && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenQr({
+                    order,
+                    upiId: primaryQrUpi.upiId,
+                    holderName: primaryQrUpi.holderName,
+                    qrUrl: primaryQrUpi.qrBase64 || '',
+                    bankSummary: primaryBank
+                      ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                      : undefined,
+                  })
+                }
+                className="min-h-[28px] px-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <QrCode className="w-3 h-3" />
+                View QR
+              </button>
+            )}
+          </div>
+        )}
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <div className="inline-flex items-center gap-1.5">
+          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
+          {order.isLateSubmission && <LateSubmissionBadge />}
+        </div>
+      </td>
+      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => onInspect(order)}
+            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+            title="Inspect order & linked UPIs"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Inspect
+          </button>
+
+          {isActionableStatus(order.status) ? (
+            <>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onApprove(order)}
+                className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {busy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                Approve
+              </button>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onReject(order)}
+                className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                Reject
+              </button>
+            </>
+          ) : order.status === 'under_appeal' ? (
+            <span className="text-xs text-rose-600 font-semibold">Resolve in Appeals</span>
+          ) : order.status === 'expired' ? (
+            <span className="text-xs text-rose-600 font-medium">Awaiting Proof</span>
+          ) : order.status === 'approved' || order.status === 'completed' ? (
+            <span className="text-xs font-semibold text-emerald-700">Approved</span>
+          ) : order.status === 'rejected' ? (
+            <span className="text-xs font-semibold text-red-600">Rejected</span>
+          ) : (
+            <span className="text-xs text-slate-400">Processed</span>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export const AdminOrders = memo(function AdminOrders({
   orders = [],
   bankAccounts = {},
   paymentMethodsMap = {},
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
+  onLoadMoreOrders,
   onUpdated,
 }: AdminOrdersProps) {
   const { showToast } = useToast();
-  const safeOrders = Array.isArray(orders) ? orders : [];
-  const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
-  const safePaymentMethods =
-    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+  const safeOrders = useMemo(() => (Array.isArray(orders) ? orders : []), [orders]);
+  const safeBankAccounts = useMemo(
+    () => (bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {}),
+    [bankAccounts]
+  );
+  const safePaymentMethods = useMemo(
+    () => (paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {}),
+    [paymentMethodsMap]
+  );
 
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
@@ -128,87 +387,161 @@ export function AdminOrders({
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [proofOrder, setProofOrder] = useState<OrderRecord | null>(null);
   const [inspectOrder, setInspectOrder] = useState<OrderRecord | null>(null);
-  const [userQrModal, setUserQrModal] = useState<{
-    order: OrderRecord;
-    upiId: string;
-    holderName?: string;
-    qrUrl: string;
-    bankSummary?: string;
-  } | null>(null);
+  const [lazyProofUrl, setLazyProofUrl] = useState('');
+  const [loadingProof, setLoadingProof] = useState(false);
+  const [userQrModal, setUserQrModal] = useState<QrModalPayload | null>(null);
 
-  const handleCopy = async (value: string, label: string) => {
-    if (!value) return;
-    const ok = await copyText(value);
-    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
-  };
+  const activeMediaOrder = proofOrder || inspectOrder;
 
-  const q = search.trim().toLowerCase();
-  const filtered = safeOrders.filter((order) => {
-    if (statusFilter !== 'all' && order.status !== statusFilter) return false;
-    if (typeFilter !== 'all' && order.type !== typeFilter) return false;
-    if (!q) return true;
-    const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
-    const linkedUpiMatch = methods.upi.some((u) => (u.upiId || '').toLowerCase().includes(q));
-    return (
-      (order.orderId || '').toLowerCase().includes(q) ||
-      (order.userName || '').toLowerCase().includes(q) ||
-      (order.userMobile || '').includes(q) ||
-      (order.utrNumber || '').toLowerCase().includes(q) ||
-      (order.payerUpiId || '').toLowerCase().includes(q) ||
-      (order.payoutDetails || '').toLowerCase().includes(q) ||
-      linkedUpiMatch
-    );
-  });
-
-  const isActionableStatus = (status: OrderStatus) =>
-    status === 'pending' || status === 'payment_submitted';
-
-  const handleApprove = async (order: OrderRecord) => {
-    if (processingId !== null || !isActionableStatus(order.status)) return;
-    setProcessingId(order.orderId);
-    try {
-      await approveOrder(order.orderId);
-      showToast(
-        order.type === 'BUY'
-          ? order.sellerOrderId
-            ? `Approved P2P order! Credited ${formatINR(order.totalPayout)} to ${order.userName} & marked Seller order completed.`
-            : `Approved BUY order. Credited ${formatINR(order.totalPayout)} to ${order.userName}.`
-          : `Approved SELL withdrawal of ${formatINR(order.amount)} for ${order.userName}.`,
-        'success'
-      );
-      await onUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Approval failed.', 'error');
-    } finally {
-      setProcessingId(null);
+  useEffect(() => {
+    setLazyProofUrl('');
+    if (!activeMediaOrder) {
+      setLoadingProof(false);
+      return;
     }
-  };
-
-  const handleReject = async (order: OrderRecord) => {
-    if (processingId !== null || !isActionableStatus(order.status)) return;
-    setProcessingId(order.orderId);
-    try {
-      await rejectOrder(order.orderId);
-      const refundedSeller =
-        ((order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld) ||
-        (order.type === 'BUY' && Boolean(order.sellerOrderId));
-      showToast(
-        refundedSeller
-          ? `Order ${order.orderId} rejected and held amount refunded to Seller.`
-          : `Order ${order.orderId} marked as rejected.`,
-        'info'
-      );
-      await onUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Rejection failed.', 'error');
-    } finally {
-      setProcessingId(null);
+    const inlineProof = isValidSafeImageUrl(activeMediaOrder.proofImageBase64)
+      ? activeMediaOrder.proofImageBase64
+      : isValidSafeImageUrl(activeMediaOrder.paymentScreenshot)
+        ? activeMediaOrder.paymentScreenshot
+        : '';
+    if (inlineProof) {
+      setLoadingProof(false);
+      return;
     }
-  };
+    if (!activeMediaOrder.hasProof && activeMediaOrder.type !== 'BUY') {
+      setLoadingProof(false);
+      return;
+    }
+    let active = true;
+    setLoadingProof(true);
+    fetchOrderProofMedia(activeMediaOrder.orderId)
+      .then(async (media) => {
+        let resolved =
+          media.proofImageBase64 || media.paymentScreenshot || media.appealProof || '';
+        if (!resolved && activeMediaOrder.marketOrderId) {
+          const marketMedia = await fetchMarketOrderProofMedia(activeMediaOrder.marketOrderId);
+          resolved = marketMedia.proofImageBase64 || marketMedia.paymentScreenshot || '';
+        }
+        if (active && resolved) {
+          setLazyProofUrl(resolved);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingProof(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeMediaOrder]);
 
-  const inspectMethods = inspectOrder
-    ? resolveUserMethods(inspectOrder.uid, safePaymentMethods, safeBankAccounts)
-    : { upi: [], bank: [] };
+  const handleCopy = useCallback(
+    async (value: string, label: string) => {
+      if (!value) return;
+      const ok = await copyText(value);
+      showToast(
+        ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`,
+        ok ? 'success' : 'error'
+      );
+    },
+    [showToast]
+  );
+
+  const filteredWithMethods = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const result: Array<{ order: OrderRecord; methods: UserPaymentMethods }> = [];
+    for (const order of safeOrders) {
+      if (statusFilter !== 'all' && order.status !== statusFilter) continue;
+      if (typeFilter !== 'all' && order.type !== typeFilter) continue;
+      const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
+      if (q) {
+        const linkedUpiMatch = methods.upi.some((u) => (u.upiId || '').toLowerCase().includes(q));
+        const matches =
+          (order.orderId || '').toLowerCase().includes(q) ||
+          (order.userName || '').toLowerCase().includes(q) ||
+          (order.userMobile || '').includes(q) ||
+          (order.utrNumber || '').toLowerCase().includes(q) ||
+          (order.payerUpiId || '').toLowerCase().includes(q) ||
+          (order.payoutDetails || '').toLowerCase().includes(q) ||
+          linkedUpiMatch;
+        if (!matches) continue;
+      }
+      result.push({ order, methods });
+    }
+    return result;
+  }, [safeOrders, statusFilter, typeFilter, search, safePaymentMethods, safeBankAccounts]);
+
+  const handleApprove = useCallback(
+    async (order: OrderRecord) => {
+      if (processingId !== null || !isActionableStatus(order.status)) return;
+      setProcessingId(order.orderId);
+      try {
+        await approveOrder(order.orderId);
+        showToast(
+          order.type === 'BUY'
+            ? order.sellerOrderId
+              ? `Approved P2P order! Credited ${formatINR(order.totalPayout)} to ${order.userName} & marked Seller order completed.`
+              : `Approved BUY order. Credited ${formatINR(order.totalPayout)} to ${order.userName}.`
+            : `Approved SELL withdrawal of ${formatINR(order.amount)} for ${order.userName}.`,
+          'success'
+        );
+        await onUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Approval failed.', 'error');
+      } finally {
+        setProcessingId(null);
+      }
+    },
+    [processingId, onUpdated, showToast]
+  );
+
+  const handleReject = useCallback(
+    async (order: OrderRecord) => {
+      if (processingId !== null || !isActionableStatus(order.status)) return;
+      setProcessingId(order.orderId);
+      try {
+        await rejectOrder(order.orderId);
+        const refundedSeller =
+          ((order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld) ||
+          (order.type === 'BUY' && Boolean(order.sellerOrderId));
+        showToast(
+          refundedSeller
+            ? `Order ${order.orderId} rejected and held amount refunded to Seller.`
+            : `Order ${order.orderId} marked as rejected.`,
+          'info'
+        );
+        await onUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Rejection failed.', 'error');
+      } finally {
+        setProcessingId(null);
+      }
+    },
+    [processingId, onUpdated, showToast]
+  );
+
+  const inspectMethods = useMemo(
+    () =>
+      inspectOrder
+        ? resolveUserMethods(inspectOrder.uid, safePaymentMethods, safeBankAccounts)
+        : { upi: [], bank: [] },
+    [inspectOrder, safePaymentMethods, safeBankAccounts]
+  );
+
+  const resolvedProofUrl =
+    (proofOrder &&
+      (isValidSafeImageUrl(proofOrder.proofImageBase64)
+        ? proofOrder.proofImageBase64
+        : isValidSafeImageUrl(proofOrder.paymentScreenshot)
+          ? proofOrder.paymentScreenshot
+          : '')) ||
+    (inspectOrder &&
+      (isValidSafeImageUrl(inspectOrder.proofImageBase64)
+        ? inspectOrder.proofImageBase64
+        : isValidSafeImageUrl(inspectOrder.paymentScreenshot)
+          ? inspectOrder.paymentScreenshot
+          : '')) ||
+    lazyProofUrl;
 
   return (
     <div className="space-y-5">
@@ -282,7 +615,7 @@ export function AdminOrders({
 
       {/* Orders Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {filtered.length === 0 ? (
+        {filteredWithMethods.length === 0 ? (
           <div className="px-5 py-12 text-center text-sm text-slate-500">
             No matching orders found.
           </div>
@@ -303,242 +636,50 @@ export function AdminOrders({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filtered.map((order) => {
-                  const busy = processingId === order.orderId;
-                  const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
-                  const primaryUpi = order.payerUpiId || methods.upi[0]?.upiId || '';
-                  const primaryBank = methods.bank[0];
-                  const primaryQrUpi = methods.upi.find(
-                    (u) => u.qrBase64 && isValidSafeImageUrl(u.qrBase64)
-                  );
-
-                  return (
-                    <tr key={order.orderId} className="hover:bg-slate-50/70 align-top">
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p className="font-mono text-xs font-semibold text-[#0F172A]">
-                          {order.orderId}
-                        </p>
-                        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                          {formatDateTime(order.createdAt)}
-                        </p>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p className="font-semibold text-[#0F172A]">{order.userName}</p>
-                        <p className="text-xs font-mono text-slate-500">{order.userMobile}</p>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${
-                            order.type === 'BUY'
-                              ? 'bg-blue-50 text-[#1E40AF]'
-                              : 'bg-slate-100 text-[#0F172A]'
-                          }`}
-                        >
-                          {order.type === 'sell_inr' ? 'SELL INR' : order.type}
-                        </span>
-                        {order.sellerOrderId && (
-                          <p className="text-[10px] font-semibold text-[#1E40AF] mt-1">
-                            P2P Match
-                          </p>
-                        )}
-                        {(order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld && (
-                          <p className="text-[10px] font-semibold text-slate-500 mt-1">
-                            Direct Payout
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                        {formatINR(order.amount)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums whitespace-nowrap">
-                        {order.type === 'BUY' ? (
-                          <span className="text-[#10B981]">
-                            +{formatINR(order.commissionAmount)} ({order.commissionRate}%)
-                          </span>
-                        ) : (
-                          <span className="text-slate-500 text-xs font-sans">0% (1:1 Payout)</span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                        {formatINR(order.totalPayout)}
-                      </td>
-                      <td className="py-3.5 px-4 min-w-[240px]">
-                        {order.type === 'BUY' ? (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-mono text-xs text-slate-700">
-                                UTR: {order.utrNumber || '—'}
-                              </span>
-                              {order.utrNumber && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopy(order.utrNumber, 'UTR')}
-                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Copy className="w-2.5 h-2.5" />
-                                  Copy
-                                </button>
-                              )}
-                              {order.proofImageBase64 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setProofOrder(order)}
-                                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <ImageIcon className="w-3.5 h-3.5 text-[#1E40AF]" />
-                                  Proof
-                                </button>
-                              )}
-                            </div>
-                            {primaryUpi && (
-                              <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
-                                <span className="text-slate-500">User UPI:</span>
-                                <span className="font-mono font-semibold text-[#1E40AF]">
-                                  {primaryUpi}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopy(primaryUpi, 'UPI ID')}
-                                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Copy className="w-2.5 h-2.5" />
-                                  Copy
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="space-y-1.5 text-xs">
-                            {order.payoutDetails && (
-                              <p className="text-[11px] font-semibold text-[#0F172A]">
-                                {order.payoutDetails}
-                              </p>
-                            )}
-                            {primaryUpi ? (
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-mono font-semibold text-[#1E40AF]">
-                                  {primaryUpi}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopy(primaryUpi, 'UPI ID')}
-                                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Copy className="w-2.5 h-2.5" />
-                                  Copy
-                                </button>
-                                {methods.upi.length > 1 && (
-                                  <span className="text-[10px] text-slate-500">
-                                    +{methods.upi.length - 1} more
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
-                                No UPI Linked
-                              </span>
-                            )}
-                            {primaryBank && (
-                              <p className="text-[11px] text-slate-500 font-mono">
-                                {primaryBank.bankName} · A/C {primaryBank.accountNumber} ·{' '}
-                                {primaryBank.ifsc}
-                              </p>
-                            )}
-                            {primaryQrUpi && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setUserQrModal({
-                                    order,
-                                    upiId: primaryQrUpi.upiId,
-                                    holderName: primaryQrUpi.holderName,
-                                    qrUrl: primaryQrUpi.qrBase64 || '',
-                                    bankSummary: primaryBank
-                                      ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
-                                      : undefined,
-                                  })
-                                }
-                                className="min-h-[28px] px-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <QrCode className="w-3 h-3" />
-                                View QR
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
-                          {order.isLateSubmission && <LateSubmissionBadge />}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setInspectOrder(order)}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            title="Inspect order & linked UPIs"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Inspect
-                          </button>
-
-                          {isActionableStatus(order.status) ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busy || processingId !== null}
-                                onClick={() => handleApprove(order)}
-                                className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                {busy ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                )}
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy || processingId !== null}
-                                onClick={() => handleReject(order)}
-                                className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                                Reject
-                              </button>
-                            </>
-                          ) : order.status === 'under_appeal' ? (
-                            <span className="text-xs text-rose-600 font-semibold">
-                              Resolve in Appeals
-                            </span>
-                          ) : order.status === 'expired' ? (
-                            <span className="text-xs text-rose-600 font-medium">
-                              Awaiting Proof
-                            </span>
-                          ) : order.status === 'approved' || order.status === 'completed' ? (
-                            <span className="text-xs font-semibold text-emerald-700">Approved</span>
-                          ) : order.status === 'rejected' ? (
-                            <span className="text-xs font-semibold text-red-600">Rejected</span>
-                          ) : (
-                            <span className="text-xs text-slate-400">Processed</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {filteredWithMethods.map(({ order, methods }) => (
+                  <AdminOrderRow
+                    key={order.orderId}
+                    order={order}
+                    methods={methods}
+                    busy={processingId === order.orderId}
+                    hasAnyProcessing={processingId !== null}
+                    onCopy={handleCopy}
+                    onOpenProof={setProofOrder}
+                    onInspect={setInspectOrder}
+                    onOpenQr={setUserQrModal}
+                    onApprove={handleApprove}
+                    onReject={handleReject}
+                  />
+                ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {hasMoreOrders && onLoadMoreOrders && (
+          <div className="p-3.5 border-t border-slate-200 bg-[#F8FAFC] flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreOrders}
+              disabled={loadingMoreOrders}
+              className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-2 cursor-pointer"
+            >
+              {loadingMoreOrders ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1E40AF]" />
+                  Loading older orders...
+                </>
+              ) : (
+                'Load More Orders'
+              )}
+            </button>
           </div>
         )}
       </div>
 
       {/* Inspect Order + User Linked UPI & Bank Modal */}
       {inspectOrder && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-3 sm:p-4">
           <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#F8FAFC] shrink-0">
               <div>
@@ -751,17 +892,28 @@ export function AdminOrders({
                 )}
               </div>
 
-              {inspectOrder.proofImageBase64 && (
+              {(inspectOrder.hasProof || isValidSafeImageUrl(resolvedProofUrl) || loadingProof) && (
                 <div className="space-y-2">
                   <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
                     Submitted Proof Screenshot
                   </p>
                   <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
-                    <img
-                      src={inspectOrder.proofImageBase64}
-                      alt={`Proof for ${inspectOrder.orderId}`}
-                      className="max-h-[45vh] w-auto object-contain rounded-lg"
-                    />
+                    {loadingProof ? (
+                      <div className="py-10 flex items-center gap-2 text-xs text-slate-500">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
+                        Loading proof screenshot...
+                      </div>
+                    ) : isValidSafeImageUrl(resolvedProofUrl) ? (
+                      <img
+                        src={resolvedProofUrl}
+                        alt={`Proof for ${inspectOrder.orderId}`}
+                        className="max-h-[45vh] w-auto object-contain rounded-lg"
+                      />
+                    ) : (
+                      <p className="py-6 text-xs text-slate-400">
+                        No proof screenshot available.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -808,7 +960,7 @@ export function AdminOrders({
 
       {/* Payment Screenshot Modal */}
       {proofOrder && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
@@ -835,11 +987,22 @@ export function AdminOrders({
             </div>
 
             <div className="p-4 bg-[#F8FAFC] flex items-center justify-center">
-              <img
-                src={proofOrder.proofImageBase64}
-                alt={`Payment proof for ${proofOrder.orderId}`}
-                className="max-h-[65vh] w-auto object-contain rounded-xl border border-slate-200 bg-white"
-              />
+              {loadingProof ? (
+                <div className="py-12 flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
+                  Loading payment screenshot...
+                </div>
+              ) : isValidSafeImageUrl(resolvedProofUrl) ? (
+                <img
+                  src={resolvedProofUrl}
+                  alt={`Payment proof for ${proofOrder.orderId}`}
+                  className="max-h-[65vh] w-auto object-contain rounded-xl border border-slate-200 bg-white"
+                />
+              ) : (
+                <div className="py-12 text-xs text-slate-400">
+                  No screenshot available for this order.
+                </div>
+              )}
             </div>
 
             {isActionableStatus(proofOrder.status) && (
@@ -874,7 +1037,7 @@ export function AdminOrders({
 
       {/* User Payout QR Modal for SELL / Withdraw Orders */}
       {userQrModal && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="min-w-0">
@@ -933,4 +1096,4 @@ export function AdminOrders({
       )}
     </div>
   );
-}
+});

@@ -56,9 +56,18 @@ interface MeTabProps {
   refreshing: boolean;
   releasingOrderId: string | null;
   cancellingOrderId: string | null;
+  hasMoreOrders?: boolean;
+  loadingMoreOrders?: boolean;
+  hasMoreTransactions?: boolean;
+  loadingMoreTransactions?: boolean;
+  hasMoreUsdtOrders?: boolean;
+  loadingMoreUsdtOrders?: boolean;
   subViewRequest?: { view: MeSubView; nonce: number } | null;
   ordersFilterRequest?: { filter: OrderFilterOption; nonce: number } | null;
   onRefresh: () => void;
+  onLoadMoreOrders?: () => void;
+  onLoadMoreTransactions?: () => void;
+  onLoadMoreUsdtOrders?: () => void;
   onUserUpdated: (patch: Partial<UserRecord>) => void;
   onBankSaved: (account: BankAccount) => void;
   onPaymentMethodsUpdated: (methods: UserPaymentMethods) => void;
@@ -86,9 +95,18 @@ export const MeTab = memo(function MeTab({
   refreshing,
   releasingOrderId,
   cancellingOrderId,
+  hasMoreOrders = false,
+  loadingMoreOrders = false,
+  hasMoreTransactions = false,
+  loadingMoreTransactions = false,
+  hasMoreUsdtOrders = false,
+  loadingMoreUsdtOrders = false,
   subViewRequest,
   ordersFilterRequest,
   onRefresh,
+  onLoadMoreOrders,
+  onLoadMoreTransactions,
+  onLoadMoreUsdtOrders,
   onUserUpdated,
   onBankSaved,
   onPaymentMethodsUpdated,
@@ -189,8 +207,11 @@ export const MeTab = memo(function MeTab({
           refreshing={refreshing}
           releasingOrderId={releasingOrderId}
           cancellingOrderId={cancellingOrderId}
+          hasMoreOrders={hasMoreOrders}
+          loadingMoreOrders={loadingMoreOrders}
           initialFilterRequest={ordersFilterRequest}
           onRefresh={onRefresh}
+          onLoadMoreOrders={onLoadMoreOrders}
           onSelectOrder={onSelectOrder}
           onSubmitLateProof={onSubmitLateProof}
           onOpenExpiredAppeal={onOpenExpiredAppeal}
@@ -503,6 +524,48 @@ export const MeTab = memo(function MeTab({
             </div>
           )}
         </div>
+
+        {isRecharge && (hasMoreOrders || hasMoreUsdtOrders) && (
+          <button
+            type="button"
+            disabled={loadingMoreOrders || loadingMoreUsdtOrders}
+            onClick={() => {
+              if (hasMoreOrders) onLoadMoreOrders?.();
+              if (hasMoreUsdtOrders) onLoadMoreUsdtOrders?.();
+            }}
+            className="w-full min-h-[42px] rounded-xl glass-card hover:border-[#D4AF37]/45 disabled:opacity-60 text-xs font-bold text-[#F3E5AB] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            {loadingMoreOrders || loadingMoreUsdtOrders ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Loading older entries...
+              </>
+            ) : (
+              'Load More Recharge History'
+            )}
+          </button>
+        )}
+
+        {!isRecharge && (hasMoreTransactions || hasMoreOrders) && (
+          <button
+            type="button"
+            disabled={loadingMoreTransactions || loadingMoreOrders}
+            onClick={() => {
+              if (hasMoreTransactions) onLoadMoreTransactions?.();
+              if (hasMoreOrders) onLoadMoreOrders?.();
+            }}
+            className="w-full min-h-[42px] rounded-xl glass-card hover:border-[#D4AF37]/45 disabled:opacity-60 text-xs font-bold text-[#F3E5AB] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            {loadingMoreTransactions || loadingMoreOrders ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Loading older entries...
+              </>
+            ) : (
+              'Load More Token History'
+            )}
+          </button>
+        )}
       </div>
     );
   }

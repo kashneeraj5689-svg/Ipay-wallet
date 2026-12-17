@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import { Users, IndianRupee, Clock, TrendingUp, ArrowRight } from 'lucide-react';
 import type { AppSettings, OrderRecord, UserRecord } from '../../types/ipay';
 import { formatDateTime, formatINR } from '../../lib/utils';
@@ -10,56 +11,61 @@ interface AdminOverviewProps {
   onGoToOrders: () => void;
 }
 
-export function AdminOverview({
+export const AdminOverview = memo(function AdminOverview({
   users = [],
   orders = [],
   settings,
   onGoToOrders,
 }: AdminOverviewProps) {
-  const safeUsers = Array.isArray(users) ? users : [];
-  const safeOrders = Array.isArray(orders) ? orders : [];
-  const totalUsers = safeUsers.length;
-  const pendingOrders = safeOrders.filter(
-    (o) => o.status === 'pending' || o.status === 'payment_submitted'
-  );
-  const approvedOrders = safeOrders.filter(
-    (o) => o.status === 'approved' || o.status === 'completed'
-  );
-  const totalOrderVolume = approvedOrders.reduce((sum, o) => sum + Number(o.amount || 0), 0);
-  const totalCommissionDistributed = approvedOrders
-    .filter((o) => o.type === 'BUY')
-    .reduce((sum, o) => sum + Number(o.commissionAmount || 0), 0);
+  const { pendingOrders, metrics } = useMemo(() => {
+    const safeUsers = Array.isArray(users) ? users : [];
+    const safeOrders = Array.isArray(orders) ? orders : [];
+    const totalUsers = safeUsers.length;
+    const pending = safeOrders.filter(
+      (o) => o.status === 'pending' || o.status === 'payment_submitted'
+    );
+    const approved = safeOrders.filter(
+      (o) => o.status === 'approved' || o.status === 'completed'
+    );
+    const totalOrderVolume = approved.reduce((sum, o) => sum + Number(o.amount || 0), 0);
+    const totalCommissionDistributed = approved
+      .filter((o) => o.type === 'BUY')
+      .reduce((sum, o) => sum + Number(o.commissionAmount || 0), 0);
 
-  const metrics = [
-    {
-      label: 'Total Users',
-      value: String(totalUsers),
-      sub: `${safeUsers.filter((u) => u.status === 'active').length} active accounts`,
-      icon: Users,
-      accent: 'text-[#1E40AF] bg-blue-50',
-    },
-    {
-      label: 'Total Order Volume',
-      value: formatINR(totalOrderVolume),
-      sub: `${approvedOrders.length} approved orders`,
-      icon: IndianRupee,
-      accent: 'text-[#0F172A] bg-slate-100',
-    },
-    {
-      label: 'Pending Orders',
-      value: String(pendingOrders.length),
-      sub: pendingOrders.length > 0 ? 'Requires verification' : 'All caught up',
-      icon: Clock,
-      accent: 'text-amber-700 bg-amber-50',
-    },
-    {
-      label: `Total ${settings?.commissionPercent ?? 2}% Commission Distributed`,
-      value: formatINR(totalCommissionDistributed),
-      sub: 'Credited on approved buys',
-      icon: TrendingUp,
-      accent: 'text-[#10B981] bg-emerald-50',
-    },
-  ];
+    return {
+      pendingOrders: pending,
+      metrics: [
+        {
+          label: 'Total Users',
+          value: String(totalUsers),
+          sub: `${safeUsers.filter((u) => u.status === 'active').length} active accounts`,
+          icon: Users,
+          accent: 'text-[#1E40AF] bg-blue-50',
+        },
+        {
+          label: 'Total Order Volume',
+          value: formatINR(totalOrderVolume),
+          sub: `${approved.length} approved orders`,
+          icon: IndianRupee,
+          accent: 'text-[#0F172A] bg-slate-100',
+        },
+        {
+          label: 'Pending Orders',
+          value: String(pending.length),
+          sub: pending.length > 0 ? 'Requires verification' : 'All caught up',
+          icon: Clock,
+          accent: 'text-amber-700 bg-amber-50',
+        },
+        {
+          label: `Total ${settings?.commissionPercent ?? 2}% Commission Distributed`,
+          value: formatINR(totalCommissionDistributed),
+          sub: 'Credited on approved buys',
+          icon: TrendingUp,
+          accent: 'text-[#10B981] bg-emerald-50',
+        },
+      ],
+    };
+  }, [users, orders, settings?.commissionPercent]);
 
   return (
     <div className="space-y-6">
@@ -174,4 +180,4 @@ export function AdminOverview({
       </div>
     </div>
   );
-}
+});

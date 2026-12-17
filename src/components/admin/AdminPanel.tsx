@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -26,6 +26,7 @@ import type {
   UserRole,
 } from '../../types/ipay';
 import {
+  DEFAULT_QUERY_LIMIT,
   DEFAULT_SETTINGS,
   DEFAULT_USDT_DEPOSIT_CONFIG,
   ensureAdminFirebaseAuth,
@@ -38,6 +39,11 @@ import {
   getAllUsers,
   getSettings,
   getUsdtDepositConfig,
+  loadMoreAdminAppeals,
+  loadMoreAdminMarketOrders,
+  loadMoreAdminOrders,
+  loadMoreAdminUsdtOrders,
+  loadMoreAdminUsers,
   subscribeAdminOrdersRealtime,
   subscribeAdminRealtimeData,
   subscribeAdminUsdtOrdersRealtime,
@@ -59,6 +65,19 @@ interface AdminPanelProps {
   onLogout: () => void;
 }
 
+function mergeByKey<T>(
+  live: T[],
+  extra: T[],
+  getKey: (item: T) => string,
+  getTs: (item: T) => number
+): T[] {
+  if (extra.length === 0) return live;
+  const map = new Map<string, T>();
+  for (const item of extra) map.set(getKey(item), item);
+  for (const item of live) map.set(getKey(item), item);
+  return Array.from(map.values()).sort((a, b) => getTs(b) - getTs(a));
+}
+
 export function AdminPanel({ onLogout }: AdminPanelProps) {
   const { showToast } = useToast();
 
@@ -69,12 +88,55 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const [usdtOrders, setUsdtOrders] = useState<UsdtOrder[]>([]);
   const [marketOrders, setMarketOrders] = useState<MarketOrder[]>([]);
   const [appeals, setAppeals] = useState<AppealRecord[]>([]);
+  const [extraUsers, setExtraUsers] = useState<UserRecord[]>([]);
+  const [extraOrders, setExtraOrders] = useState<OrderRecord[]>([]);
+  const [extraUsdtOrders, setExtraUsdtOrders] = useState<UsdtOrder[]>([]);
+  const [extraMarketOrders, setExtraMarketOrders] = useState<MarketOrder[]>([]);
+  const [extraAppeals, setExtraAppeals] = useState<AppealRecord[]>([]);
+
+  const [hasMoreUsersState, setHasMoreUsersState] = useState<boolean | null>(null);
+  const [hasMoreOrdersState, setHasMoreOrdersState] = useState<boolean | null>(null);
+  const [hasMoreUsdtState, setHasMoreUsdtState] = useState<boolean | null>(null);
+  const [hasMoreMarketState, setHasMoreMarketState] = useState<boolean | null>(null);
+  const [hasMoreAppealsState, setHasMoreAppealsState] = useState<boolean | null>(null);
+
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const [loadingMoreUsdt, setLoadingMoreUsdt] = useState(false);
+  const [loadingMoreMarket, setLoadingMoreMarket] = useState(false);
+  const [loadingMoreAppeals, setLoadingMoreAppeals] = useState(false);
+
   const [bankAccounts, setBankAccounts] = useState<Record<string, BankAccount>>({});
   const [paymentMethodsMap, setPaymentMethodsMap] = useState<Record<string, UserPaymentMethods>>({});
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [usdtConfig, setUsdtConfig] = useState<UsdtDepositConfig>(DEFAULT_USDT_DEPOSIT_CONFIG);
 
   const actorRole: UserRole = 'admin';
+
+  const fetchStaticAndAppealCollections = useCallback(async () => {
+    await ensureAdminFirebaseAuth();
+    const [
+      allAppeals,
+      allBanks,
+      allPaymentMethods,
+      currentSettings,
+      currentUsdtConfig,
+    ] = await Promise.all([
+      getAllAppeals(DEFAULT_QUERY_LIMIT),
+      getAllBankAccounts(),
+      getAllPaymentMethods(),
+      getSettings(),
+      getUsdtDepositConfig(),
+    ]);
+
+    setAppeals(Array.isArray(allAppeals) ? allAppeals : []);
+    setBankAccounts(allBanks && typeof allBanks === 'object' ? allBanks : {});
+    setPaymentMethodsMap(
+      allPaymentMethods && typeof allPaymentMethods === 'object' ? allPaymentMethods : {}
+    );
+    setSettings(currentSettings || DEFAULT_SETTINGS);
+    setUsdtConfig(currentUsdtConfig || DEFAULT_USDT_DEPOSIT_CONFIG);
+  }, []);
 
   const fetchAllAdminCollections = useCallback(async () => {
     await ensureAdminFirebaseAuth();
@@ -89,11 +151,11 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       currentSettings,
       currentUsdtConfig,
     ] = await Promise.all([
-      getAllUsers(),
-      getAllOrders(),
-      getAllUsdtOrders(),
-      getAllMarketOrders(),
-      getAllAppeals(),
+      getAllUsers(DEFAULT_QUERY_LIMIT),
+      getAllOrders(DEFAULT_QUERY_LIMIT),
+      getAllUsdtOrders(DEFAULT_QUERY_LIMIT),
+      getAllMarketOrders(DEFAULT_QUERY_LIMIT),
+      getAllAppeals(DEFAULT_QUERY_LIMIT),
       getAllBankAccounts(),
       getAllPaymentMethods(),
       getSettings(),
@@ -138,7 +200,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     let active = true;
     const firestoreUnsubs: Array<() => void> = [];
     const unsubOtherCollections = subscribeAdminRealtimeData(() => {
-      void fetchAdminData(true);
+      void fetchStaticAndAppealCollections().catch(() => {});
     });
 
     const startSync = async () => {
@@ -156,7 +218,8 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             (err) => {
               if (!active) return;
               showToast(err.message, 'error');
-            }
+            },
+            DEFAULT_QUERY_LIMIT
           )
         );
 
@@ -169,7 +232,8 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             (err) => {
               if (!active) return;
               showToast(err.message, 'error');
-            }
+            },
+            DEFAULT_QUERY_LIMIT
           )
         );
 
@@ -182,7 +246,8 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             (err) => {
               if (!active) return;
               showToast(err.message, 'error');
-            }
+            },
+            DEFAULT_QUERY_LIMIT
           )
         );
 
@@ -195,11 +260,12 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             (err) => {
               if (!active) return;
               showToast(err.message, 'error');
-            }
+            },
+            DEFAULT_QUERY_LIMIT
           )
         );
 
-        await fetchAllAdminCollections();
+        await fetchStaticAndAppealCollections();
       } catch (err) {
         if (active) {
           showToast(
@@ -227,16 +293,150 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
         }
       });
     };
-  }, [fetchAdminData, fetchAllAdminCollections, showToast]);
+  }, [fetchStaticAndAppealCollections, showToast]);
 
-  const pendingCount = orders.filter(
-    (o) => o.status === 'pending' || o.status === 'payment_submitted'
-  ).length;
-  const pendingUsdtCount = usdtOrders.filter((o) => o.status === 'pending').length;
-  const availableMarketCount = marketOrders.filter(
-    (m) => m.status === 'active' || m.status === 'available'
-  ).length;
-  const openAppealsCount = appeals.filter((a) => a.status === 'open').length;
+  const mergedUsers = useMemo(
+    () => mergeByKey(users, extraUsers, (u) => u.uid, (u) => Number(u.createdAt || 0)),
+    [users, extraUsers]
+  );
+  const mergedOrders = useMemo(
+    () => mergeByKey(orders, extraOrders, (o) => o.orderId, (o) => Number(o.createdAt || 0)),
+    [orders, extraOrders]
+  );
+  const mergedUsdtOrders = useMemo(
+    () => mergeByKey(usdtOrders, extraUsdtOrders, (u) => u.id, (u) => Number(u.createdAt || 0)),
+    [usdtOrders, extraUsdtOrders]
+  );
+  const mergedMarketOrders = useMemo(
+    () => mergeByKey(marketOrders, extraMarketOrders, (m) => m.id, (m) => Number(m.createdAt || 0)),
+    [marketOrders, extraMarketOrders]
+  );
+  const mergedAppeals = useMemo(
+    () => mergeByKey(appeals, extraAppeals, (a) => a.id, (a) => Number(a.appealCreatedAt || 0)),
+    [appeals, extraAppeals]
+  );
+
+  const hasMoreUsers = hasMoreUsersState ?? users.length >= DEFAULT_QUERY_LIMIT;
+  const hasMoreOrders = hasMoreOrdersState ?? orders.length >= DEFAULT_QUERY_LIMIT;
+  const hasMoreUsdtOrders = hasMoreUsdtState ?? usdtOrders.length >= DEFAULT_QUERY_LIMIT;
+  const hasMoreMarketOrders = hasMoreMarketState ?? marketOrders.length >= DEFAULT_QUERY_LIMIT;
+  const hasMoreAppeals = hasMoreAppealsState ?? appeals.length >= DEFAULT_QUERY_LIMIT;
+
+  const handleLoadMoreUsers = useCallback(async () => {
+    if (loadingMoreUsers || mergedUsers.length === 0) return;
+    setLoadingMoreUsers(true);
+    try {
+      const oldest = Number(mergedUsers[mergedUsers.length - 1].createdAt || 0);
+      const next = await loadMoreAdminUsers(oldest, DEFAULT_QUERY_LIMIT);
+      if (next.length > 0) {
+        setExtraUsers((prev) => mergeByKey(prev, next, (u) => u.uid, (u) => Number(u.createdAt || 0)));
+      }
+      setHasMoreUsersState(next.length >= DEFAULT_QUERY_LIMIT);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load more users.', 'error');
+    } finally {
+      setLoadingMoreUsers(false);
+    }
+  }, [loadingMoreUsers, mergedUsers, showToast]);
+
+  const handleLoadMoreOrders = useCallback(async () => {
+    if (loadingMoreOrders || mergedOrders.length === 0) return;
+    setLoadingMoreOrders(true);
+    try {
+      const oldest = Number(mergedOrders[mergedOrders.length - 1].createdAt || 0);
+      const next = await loadMoreAdminOrders(oldest, DEFAULT_QUERY_LIMIT);
+      if (next.length > 0) {
+        setExtraOrders((prev) =>
+          mergeByKey(prev, next, (o) => o.orderId, (o) => Number(o.createdAt || 0))
+        );
+      }
+      setHasMoreOrdersState(next.length >= DEFAULT_QUERY_LIMIT);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load more orders.', 'error');
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  }, [loadingMoreOrders, mergedOrders, showToast]);
+
+  const handleLoadMoreUsdtOrders = useCallback(async () => {
+    if (loadingMoreUsdt || mergedUsdtOrders.length === 0) return;
+    setLoadingMoreUsdt(true);
+    try {
+      const oldest = Number(mergedUsdtOrders[mergedUsdtOrders.length - 1].createdAt || 0);
+      const next = await loadMoreAdminUsdtOrders(oldest, DEFAULT_QUERY_LIMIT);
+      if (next.length > 0) {
+        setExtraUsdtOrders((prev) =>
+          mergeByKey(prev, next, (u) => u.id, (u) => Number(u.createdAt || 0))
+        );
+      }
+      setHasMoreUsdtState(next.length >= DEFAULT_QUERY_LIMIT);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load more USDT orders.', 'error');
+    } finally {
+      setLoadingMoreUsdt(false);
+    }
+  }, [loadingMoreUsdt, mergedUsdtOrders, showToast]);
+
+  const handleLoadMoreMarketOrders = useCallback(async () => {
+    if (loadingMoreMarket || mergedMarketOrders.length === 0) return;
+    setLoadingMoreMarket(true);
+    try {
+      const oldest = Number(mergedMarketOrders[mergedMarketOrders.length - 1].createdAt || 0);
+      const next = await loadMoreAdminMarketOrders(oldest, DEFAULT_QUERY_LIMIT);
+      if (next.length > 0) {
+        setExtraMarketOrders((prev) =>
+          mergeByKey(prev, next, (m) => m.id, (m) => Number(m.createdAt || 0))
+        );
+      }
+      setHasMoreMarketState(next.length >= DEFAULT_QUERY_LIMIT);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load more market orders.', 'error');
+    } finally {
+      setLoadingMoreMarket(false);
+    }
+  }, [loadingMoreMarket, mergedMarketOrders, showToast]);
+
+  const handleLoadMoreAppeals = useCallback(async () => {
+    if (loadingMoreAppeals || mergedAppeals.length === 0) return;
+    setLoadingMoreAppeals(true);
+    try {
+      const oldest = Number(mergedAppeals[mergedAppeals.length - 1].appealCreatedAt || 0);
+      const next = await loadMoreAdminAppeals(oldest, DEFAULT_QUERY_LIMIT);
+      if (next.length > 0) {
+        setExtraAppeals((prev) =>
+          mergeByKey(prev, next, (a) => a.id, (a) => Number(a.appealCreatedAt || 0))
+        );
+      }
+      setHasMoreAppealsState(next.length >= DEFAULT_QUERY_LIMIT);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load more appeals.', 'error');
+    } finally {
+      setLoadingMoreAppeals(false);
+    }
+  }, [loadingMoreAppeals, mergedAppeals, showToast]);
+
+  const handleSilentRefresh = useCallback(() => fetchAdminData(true), [fetchAdminData]);
+  const handleGoToOrders = useCallback(() => setActiveTab('orders'), []);
+
+  const pendingCount = useMemo(
+    () =>
+      mergedOrders.filter((o) => o.status === 'pending' || o.status === 'payment_submitted')
+        .length,
+    [mergedOrders]
+  );
+  const pendingUsdtCount = useMemo(
+    () => mergedUsdtOrders.filter((o) => o.status === 'pending').length,
+    [mergedUsdtOrders]
+  );
+  const availableMarketCount = useMemo(
+    () =>
+      mergedMarketOrders.filter((m) => m.status === 'active' || m.status === 'available').length,
+    [mergedMarketOrders]
+  );
+  const openAppealsCount = useMemo(
+    () => mergedAppeals.filter((a) => a.status === 'open').length,
+    [mergedAppeals]
+  );
 
   const tabs: { id: AdminTab; label: string; icon: typeof LayoutDashboard; count?: number }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -370,7 +570,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
 
         {/* Tab Body */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
-          {loading && users.length === 0 && orders.length === 0 ? (
+          {loading && mergedUsers.length === 0 && mergedOrders.length === 0 ? (
             <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
               <Loader2 className="w-7 h-7 animate-spin text-[#1E40AF]" />
               <p className="text-sm font-medium">Loading admin records...</p>
@@ -379,50 +579,68 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             <>
               {activeTab === 'overview' && (
                 <AdminOverview
-                  users={users}
-                  orders={orders}
+                  users={mergedUsers}
+                  orders={mergedOrders}
                   settings={settings}
-                  onGoToOrders={() => setActiveTab('orders')}
+                  onGoToOrders={handleGoToOrders}
                 />
               )}
 
               {activeTab === 'orders' && (
                 <AdminOrders
-                  orders={orders}
+                  orders={mergedOrders}
                   bankAccounts={bankAccounts}
                   paymentMethodsMap={paymentMethodsMap}
-                  onUpdated={() => fetchAdminData(true)}
+                  hasMoreOrders={hasMoreOrders}
+                  loadingMoreOrders={loadingMoreOrders}
+                  onLoadMoreOrders={handleLoadMoreOrders}
+                  onUpdated={handleSilentRefresh}
                 />
               )}
 
               {activeTab === 'usdt_orders' && (
                 <AdminUsdtOrders
-                  usdtOrders={usdtOrders}
+                  usdtOrders={mergedUsdtOrders}
                   actorRole={actorRole}
-                  onUpdated={() => fetchAdminData(true)}
+                  hasMoreUsdtOrders={hasMoreUsdtOrders}
+                  loadingMoreUsdtOrders={loadingMoreUsdt}
+                  onLoadMoreUsdtOrders={handleLoadMoreUsdtOrders}
+                  onUpdated={handleSilentRefresh}
                 />
               )}
 
               {activeTab === 'market' && (
                 <AdminMarketOrders
-                  marketOrders={marketOrders}
+                  marketOrders={mergedMarketOrders}
                   bankAccounts={bankAccounts}
                   paymentMethodsMap={paymentMethodsMap}
                   settings={settings}
-                  onUpdated={() => fetchAdminData(true)}
+                  hasMoreMarketOrders={hasMoreMarketOrders}
+                  loadingMoreMarketOrders={loadingMoreMarket}
+                  onLoadMoreMarketOrders={handleLoadMoreMarketOrders}
+                  onUpdated={handleSilentRefresh}
                 />
               )}
 
               {activeTab === 'appeals' && (
-                <AdminAppeals appeals={appeals} onUpdated={() => fetchAdminData(true)} />
+                <AdminAppeals
+                  appeals={mergedAppeals}
+                  hasMoreAppeals={hasMoreAppeals}
+                  loadingMoreAppeals={loadingMoreAppeals}
+                  onLoadMoreAppeals={handleLoadMoreAppeals}
+                  onUpdated={handleSilentRefresh}
+                />
               )}
 
               {activeTab === 'users' && (
                 <AdminUsers
-                  users={users}
+                  users={mergedUsers}
                   bankAccounts={bankAccounts}
                   paymentMethodsMap={paymentMethodsMap}
-                  onUpdated={() => fetchAdminData(true)}
+                  hasMoreUsers={hasMoreUsers}
+                  loadingMoreUsers={loadingMoreUsers}
+                  onLoadMoreUsers={handleLoadMoreUsers}
+                  onUpdated={handleSilentRefresh}
                 />
               )}
 

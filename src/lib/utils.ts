@@ -62,10 +62,17 @@ export function generateReferralCode(name: string): string {
   return `IPAY${prefix}${suffix}`;
 }
 
+function estimateBase64Bytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const base64Part = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return Math.ceil((base64Part.length * 3) / 4);
+}
+
 export function compressImageToBase64(
   file: File,
   maxDimension = 800,
-  quality = 0.62
+  quality = 0.6,
+  maxBytes = 150 * 1024
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
@@ -91,19 +98,48 @@ export function compressImageToBase64(
         }
 
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable for image compression.'));
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+        const renderAtSize = (w: number, h: number, q: number): string => {
+          canvas.width = Math.max(1, w);
+          canvas.height = Math.max(1, h);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Canvas context unavailable for image compression.');
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', q);
+        };
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        resolve(dataUrl);
+        try {
+          let currentQuality = quality;
+          let currentW = width;
+          let currentH = height;
+          let dataUrl = renderAtSize(currentW, currentH, currentQuality);
+
+          while (estimateBase64Bytes(dataUrl) > maxBytes && currentQuality > 0.28) {
+            currentQuality = Math.max(0.25, Number((currentQuality - 0.1).toFixed(2)));
+            dataUrl = renderAtSize(currentW, currentH, currentQuality);
+          }
+
+          let scaleAttempts = 0;
+          while (
+            estimateBase64Bytes(dataUrl) > maxBytes &&
+            Math.max(currentW, currentH) > 320 &&
+            scaleAttempts < 4
+          ) {
+            scaleAttempts += 1;
+            currentW = Math.round(currentW * 0.78);
+            currentH = Math.round(currentH * 0.78);
+            dataUrl = renderAtSize(currentW, currentH, currentQuality);
+          }
+
+          resolve(dataUrl);
+        } catch (err) {
+          reject(
+            err instanceof Error ? err : new Error('Canvas context unavailable for image compression.')
+          );
+        }
       };
       img.src = String(reader.result);
     };
@@ -139,7 +175,7 @@ export function maskAccountNumber(accNo: string): string {
   return `${'•'.repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
 }
 
-export function isValidSafeImageUrl(url: string): boolean {
+export function isValidSafeImageUrl(url?: string | null): url is string {
   if (!url) return false;
   const trimmed = url.trim();
   return (
@@ -149,7 +185,7 @@ export function isValidSafeImageUrl(url: string): boolean {
   );
 }
 
-export function isValidSafeVideoUrl(url: string): boolean {
+export function isValidSafeVideoUrl(url?: string | null): url is string {
   if (!url) return false;
   const trimmed = url.trim();
   return (

@@ -60,8 +60,11 @@ interface DepositTabProps {
   settings: AppSettings;
   usdtConfig: UsdtDepositConfig;
   refreshing: boolean;
+  hasMoreUsdtOrders?: boolean;
+  loadingMoreUsdtOrders?: boolean;
   initialSubMode?: { mode: 'usdt' | 'inr'; nonce: number } | null;
   onRefresh: () => void;
+  onLoadMoreUsdtOrders?: () => void;
   onClaimMarketOrder: (order: MarketOrder) => void;
   onCancelOwnOrder: (order: MarketOrder) => void;
   onResumeActiveClaim: () => void;
@@ -153,8 +156,11 @@ export const DepositTab = memo(function DepositTab({
   settings,
   usdtConfig,
   refreshing,
+  hasMoreUsdtOrders = false,
+  loadingMoreUsdtOrders = false,
   initialSubMode,
   onRefresh,
+  onLoadMoreUsdtOrders,
   onClaimMarketOrder,
   onCancelOwnOrder,
   onResumeActiveClaim,
@@ -223,7 +229,7 @@ export const DepositTab = memo(function DepositTab({
     if (!file) return;
     setUsdtFormError('');
     try {
-      const base64 = await compressImageToBase64(file, 900, 0.7);
+      const base64 = await compressImageToBase64(file, 800, 0.6);
       setScreenshotUrl(base64);
       showToast('Payment screenshot attached.', 'info');
     } catch (err) {
@@ -636,6 +642,25 @@ export const DepositTab = memo(function DepositTab({
                   );
                 })}
               </div>
+              {hasMoreUsdtOrders && onLoadMoreUsdtOrders && (
+                <div className="p-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={onLoadMoreUsdtOrders}
+                    disabled={loadingMoreUsdtOrders}
+                    className="w-full min-h-[38px] rounded-xl glass-inset hover:border-[#D4AF37]/45 disabled:opacity-60 text-xs font-bold text-[#F3E5AB] inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    {loadingMoreUsdtOrders ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Loading older orders...
+                      </>
+                    ) : (
+                      'Load More USDT Orders'
+                    )}
+                  </button>
+                </div>
+              )}
             </section>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   ShieldAlert,
@@ -11,7 +11,7 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import type { AppealRecord, AppealStatus } from '../../types/ipay';
-import { resolveAppeal } from '../../lib/database';
+import { fetchAppealProofMedia, resolveAppeal } from '../../lib/database';
 import {
   formatDateTime,
   formatINR,
@@ -22,6 +22,9 @@ import { useToast } from '../Toast';
 
 interface AdminAppealsProps {
   appeals: AppealRecord[];
+  hasMoreAppeals?: boolean;
+  loadingMoreAppeals?: boolean;
+  onLoadMoreAppeals?: () => void;
   onUpdated: () => Promise<void>;
 }
 
@@ -50,31 +53,155 @@ function AppealStatusPill({ status }: { status: AppealStatus }) {
   );
 }
 
-export function AdminAppeals({ appeals = [], onUpdated }: AdminAppealsProps) {
+const AdminAppealRow = memo(function AdminAppealRow({
+  appeal,
+  onReview,
+}: {
+  appeal: AppealRecord;
+  onReview: (appeal: AppealRecord) => void;
+}) {
+  return (
+    <tr className="hover:bg-slate-50/70">
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-mono text-xs font-bold text-[#0F172A]">{appeal.id}</p>
+        <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+          Ord: {appeal.orderId}
+        </p>
+        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600 uppercase">
+          Filed by {appeal.filedByRole}
+        </span>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap text-xs">
+        <p className="font-semibold text-[#0F172A]">
+          Buyer: {appeal.buyerName}{' '}
+          {appeal.buyerMobile && (
+            <span className="font-mono text-slate-500">({appeal.buyerMobile})</span>
+          )}
+        </p>
+        <p className="font-semibold text-[#1E40AF] mt-0.5">
+          Seller: {appeal.sellerName}{' '}
+          {appeal.sellerMobile && (
+            <span className="font-mono text-slate-500">({appeal.sellerMobile})</span>
+          )}
+        </p>
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(appeal.amount)}
+        <p className="text-[11px] font-semibold text-[#10B981]">
+          Return: {formatINR(appeal.totalReturn)}
+        </p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap text-xs">
+        <p className="font-semibold text-[#0F172A]">{appeal.bankName}</p>
+        <p className="font-mono text-slate-600 mt-0.5">UTR: {appeal.utrNumber}</p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap text-[11px] text-slate-500 tabular-nums space-y-0.5">
+        <p>Filed: {formatDateTime(appeal.appealCreatedAt)}</p>
+        <p>Paid: {formatDateTime(appeal.paymentSubmittedAt)}</p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <AppealStatusPill status={appeal.status} />
+      </td>
+      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+        <button
+          type="button"
+          onClick={() => onReview(appeal)}
+          className="min-h-[36px] px-3 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          Review Proof
+        </button>
+      </td>
+    </tr>
+  );
+});
+
+export const AdminAppeals = memo(function AdminAppeals({
+  appeals = [],
+  hasMoreAppeals = false,
+  loadingMoreAppeals = false,
+  onLoadMoreAppeals,
+  onUpdated,
+}: AdminAppealsProps) {
   const { showToast } = useToast();
-  const safeAppeals = Array.isArray(appeals) ? appeals : [];
+  const safeAppeals = useMemo(() => (Array.isArray(appeals) ? appeals : []), [appeals]);
   const [statusFilter, setStatusFilter] = useState<'all' | AppealStatus>('all');
   const [search, setSearch] = useState('');
   const [selectedAppeal, setSelectedAppeal] = useState<AppealRecord | null>(null);
+  const [lazyMedia, setLazyMedia] = useState<{ screenshotUrl: string; videoProofUrl: string }>({
+    screenshotUrl: '',
+    videoProofUrl: '',
+  });
+  const [loadingMedia, setLoadingMedia] = useState(false);
   const [resolutionNote, setResolutionNote] = useState('');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
-  const q = search.trim().toLowerCase();
-  const filtered = safeAppeals.filter((item) => {
-    if (statusFilter !== 'all' && item.status !== statusFilter) return false;
-    if (!q) return true;
-    return (
-      (item.id || '').toLowerCase().includes(q) ||
-      (item.orderId || '').toLowerCase().includes(q) ||
-      (item.marketOrderId || '').toLowerCase().includes(q) ||
-      (item.buyerName || '').toLowerCase().includes(q) ||
-      (item.sellerName || '').toLowerCase().includes(q) ||
-      (item.bankName || '').toLowerCase().includes(q) ||
-      (item.utrNumber || '').toLowerCase().includes(q)
-    );
-  });
+  useEffect(() => {
+    setLazyMedia({ screenshotUrl: '', videoProofUrl: '' });
+    if (!selectedAppeal) {
+      setLoadingMedia(false);
+      return;
+    }
+    const needsScreenshot = Boolean(selectedAppeal.hasProof && !selectedAppeal.screenshotUrl);
+    const needsVideo = Boolean(selectedAppeal.hasVideoProof && !selectedAppeal.videoProofUrl);
+    if (!needsScreenshot && !needsVideo) {
+      setLoadingMedia(false);
+      return;
+    }
+    let active = true;
+    setLoadingMedia(true);
+    fetchAppealProofMedia(selectedAppeal.id)
+      .then((media) => {
+        if (active) {
+          setLazyMedia({
+            screenshotUrl: media.screenshotUrl || '',
+            videoProofUrl: media.videoProofUrl || '',
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingMedia(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedAppeal?.id,
+    selectedAppeal?.hasProof,
+    selectedAppeal?.hasVideoProof,
+    selectedAppeal?.screenshotUrl,
+    selectedAppeal?.videoProofUrl,
+  ]);
 
-  const openCount = safeAppeals.filter((a) => a.status === 'open').length;
+  const handleReviewAppeal = useCallback((appeal: AppealRecord) => {
+    setSelectedAppeal(appeal);
+    setResolutionNote(appeal.resolutionNote || '');
+  }, []);
+
+  const { filtered, openCount } = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filteredList = safeAppeals.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        (item.id || '').toLowerCase().includes(q) ||
+        (item.orderId || '').toLowerCase().includes(q) ||
+        (item.marketOrderId || '').toLowerCase().includes(q) ||
+        (item.buyerName || '').toLowerCase().includes(q) ||
+        (item.sellerName || '').toLowerCase().includes(q) ||
+        (item.bankName || '').toLowerCase().includes(q) ||
+        (item.utrNumber || '').toLowerCase().includes(q)
+      );
+    });
+    return {
+      filtered: filteredList,
+      openCount: safeAppeals.filter((a) => a.status === 'open').length,
+    };
+  }, [safeAppeals, statusFilter, search]);
+
+  const modalScreenshotUrl = selectedAppeal?.screenshotUrl || lazyMedia.screenshotUrl;
+  const modalVideoUrl = selectedAppeal?.videoProofUrl || lazyMedia.videoProofUrl;
 
   const handleResolve = async (
     appeal: AppealRecord,
@@ -179,71 +306,40 @@ export function AdminAppeals({ appeals = [], onUpdated }: AdminAppealsProps) {
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((appeal) => (
-                  <tr key={appeal.id} className="hover:bg-slate-50/70">
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <p className="font-mono text-xs font-bold text-[#0F172A]">{appeal.id}</p>
-                      <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                        Ord: {appeal.orderId}
-                      </p>
-                      <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600 uppercase">
-                        Filed by {appeal.filedByRole}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap text-xs">
-                      <p className="font-semibold text-[#0F172A]">
-                        Buyer: {appeal.buyerName}{' '}
-                        {appeal.buyerMobile && (
-                          <span className="font-mono text-slate-500">({appeal.buyerMobile})</span>
-                        )}
-                      </p>
-                      <p className="font-semibold text-[#1E40AF] mt-0.5">
-                        Seller: {appeal.sellerName}{' '}
-                        {appeal.sellerMobile && (
-                          <span className="font-mono text-slate-500">({appeal.sellerMobile})</span>
-                        )}
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                      {formatINR(appeal.amount)}
-                      <p className="text-[11px] font-semibold text-[#10B981]">
-                        Return: {formatINR(appeal.totalReturn)}
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap text-xs">
-                      <p className="font-semibold text-[#0F172A]">{appeal.bankName}</p>
-                      <p className="font-mono text-slate-600 mt-0.5">UTR: {appeal.utrNumber}</p>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap text-[11px] text-slate-500 tabular-nums space-y-0.5">
-                      <p>Filed: {formatDateTime(appeal.appealCreatedAt)}</p>
-                      <p>Paid: {formatDateTime(appeal.paymentSubmittedAt)}</p>
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <AppealStatusPill status={appeal.status} />
-                    </td>
-                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedAppeal(appeal);
-                          setResolutionNote(appeal.resolutionNote || '');
-                        }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        Review Proof
-                      </button>
-                    </td>
-                  </tr>
+                  <AdminAppealRow
+                    key={appeal.id}
+                    appeal={appeal}
+                    onReview={handleReviewAppeal}
+                  />
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+        {hasMoreAppeals && onLoadMoreAppeals && (
+          <div className="p-3.5 border-t border-slate-200 bg-[#F8FAFC] flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreAppeals}
+              disabled={loadingMoreAppeals}
+              className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-2 cursor-pointer"
+            >
+              {loadingMoreAppeals ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1E40AF]" />
+                  Loading older appeals...
+                </>
+              ) : (
+                'Load More Appeals'
+              )}
+            </button>
           </div>
         )}
       </div>
 
       {/* Full Appeal Inspection & Resolution Modal */}
       {selectedAppeal && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/75 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-3xl bg-white rounded-2xl border border-slate-200 shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
             {/* Modal Header */}
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
@@ -356,9 +452,14 @@ export function AdminAppeals({ appeals = [], onUpdated }: AdminAppealsProps) {
                     <ImageIcon className="w-4 h-4 text-[#1E40AF]" />
                     <span>Payment Screenshot Proof</span>
                   </div>
-                  {isValidSafeImageUrl(selectedAppeal.screenshotUrl) ? (
+                  {loadingMedia && !modalScreenshotUrl ? (
+                    <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
+                      Loading screenshot...
+                    </div>
+                  ) : isValidSafeImageUrl(modalScreenshotUrl) ? (
                     <img
-                      src={selectedAppeal.screenshotUrl}
+                      src={modalScreenshotUrl}
                       alt="Disputed payment proof"
                       referrerPolicy="no-referrer"
                       className="w-full max-h-72 object-contain rounded-lg border border-slate-200 bg-[#F8FAFC]"
@@ -375,11 +476,16 @@ export function AdminAppeals({ appeals = [], onUpdated }: AdminAppealsProps) {
                     <Video className="w-4 h-4 text-rose-600" />
                     <span>Screen Recording / Video Proof</span>
                   </div>
-                  {isValidSafeVideoUrl(selectedAppeal.videoProofUrl) ? (
+                  {loadingMedia && !modalVideoUrl ? (
+                    <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
+                      Loading video proof...
+                    </div>
+                  ) : isValidSafeVideoUrl(modalVideoUrl) ? (
                     <video
                       controls
                       playsInline
-                      src={selectedAppeal.videoProofUrl}
+                      src={modalVideoUrl}
                       className="w-full max-h-72 rounded-lg bg-black border border-slate-200"
                     />
                   ) : (
@@ -452,4 +558,4 @@ export function AdminAppeals({ appeals = [], onUpdated }: AdminAppealsProps) {
       )}
     </div>
   );
-}
+});

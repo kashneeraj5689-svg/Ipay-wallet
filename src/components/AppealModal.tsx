@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   ShieldAlert,
@@ -9,7 +9,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import type { AppealRecord, UserRecord } from '../types/ipay';
-import { submitAppeal } from '../lib/database';
+import { fetchMarketOrderProofMedia, submitAppeal } from '../lib/database';
 import {
   compressImageToBase64,
   formatINR,
@@ -52,12 +52,29 @@ export function AppealModal({ user, target, onClose, onSubmitted }: AppealModalP
   const [loadingVideo, setLoadingVideo] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (target.screenshotUrl || !target.marketOrderId) return;
+    let active = true;
+    fetchMarketOrderProofMedia(target.marketOrderId)
+      .then((media) => {
+        const url = media.paymentScreenshot || media.proofImageBase64 || '';
+        if (active && url) {
+          setScreenshotData((prev) => prev || url);
+          setScreenshotMode(url.startsWith('data:') ? 'upload' : 'url');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [target.marketOrderId, target.screenshotUrl]);
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setCompressingImg(true);
     try {
-      const base64 = await compressImageToBase64(file, 900, 0.68);
+      const base64 = await compressImageToBase64(file, 800, 0.6);
       setScreenshotData(base64);
       setScreenshotMode('upload');
       showToast('Payment screenshot updated', 'success');

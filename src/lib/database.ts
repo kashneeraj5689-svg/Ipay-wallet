@@ -746,6 +746,154 @@ async function creditReferralCommissionsForBuyOrderRtdb(
 }
 
 const CACHED_USER_KEY = 'ipay_cached_user_v1';
+export const DEFAULT_QUERY_LIMIT = 25;
+
+function isHeavyDataUrl(val?: string): boolean {
+  return typeof val === 'string' && val.startsWith('data:') && val.length > 256;
+}
+
+export function stripOrderProofForList(order: OrderRecord): OrderRecord {
+  const rawProof = order.paymentScreenshot || order.proofImageBase64 || order.appealProof || '';
+  const hasProof = Boolean(order.hasProof || rawProof);
+  return {
+    ...order,
+    proofImageBase64: isHeavyDataUrl(order.proofImageBase64) ? '' : order.proofImageBase64,
+    paymentScreenshot: isHeavyDataUrl(order.paymentScreenshot) ? '' : order.paymentScreenshot,
+    appealProof: isHeavyDataUrl(order.appealProof) ? '' : order.appealProof,
+    hasProof,
+  };
+}
+
+export function stripMarketOrderProofForList(item: MarketOrder): MarketOrder {
+  const rawProof = item.paymentScreenshot || item.proofImageBase64 || '';
+  const hasProof = Boolean(item.hasProof || rawProof);
+  return {
+    ...item,
+    proofImageBase64: isHeavyDataUrl(item.proofImageBase64) ? '' : item.proofImageBase64,
+    paymentScreenshot: isHeavyDataUrl(item.paymentScreenshot) ? '' : item.paymentScreenshot,
+    hasProof,
+  };
+}
+
+export function stripUsdtOrderProofForList(item: UsdtOrder): UsdtOrder {
+  const hasProof = Boolean(item.hasProof || item.screenshotUrl);
+  return {
+    ...item,
+    screenshotUrl: isHeavyDataUrl(item.screenshotUrl) ? '' : item.screenshotUrl,
+    hasProof,
+  };
+}
+
+export function stripAppealProofForList(item: AppealRecord): AppealRecord {
+  const hasProof = Boolean(item.hasProof || item.screenshotUrl);
+  const hasVideoProof = Boolean(item.hasVideoProof || item.videoProofUrl);
+  return {
+    ...item,
+    screenshotUrl: isHeavyDataUrl(item.screenshotUrl) ? '' : item.screenshotUrl,
+    videoProofUrl: isHeavyDataUrl(item.videoProofUrl) ? '' : item.videoProofUrl,
+    hasProof,
+    hasVideoProof,
+  };
+}
+
+export async function fetchOrderProofMedia(orderId: string): Promise<{
+  proofImageBase64: string;
+  paymentScreenshot: string;
+  appealProof: string;
+}> {
+  if (!orderId) return { proofImageBase64: '', paymentScreenshot: '', appealProof: '' };
+  try {
+    await waitForAuthReady();
+    const snap = await getDoc(doc(getFirestoreDb(), 'orders', orderId));
+    if (snap.exists()) {
+      const d = snap.data() as Partial<OrderRecord>;
+      return {
+        proofImageBase64: String(d.proofImageBase64 || ''),
+        paymentScreenshot: String(d.paymentScreenshot || ''),
+        appealProof: String(d.appealProof || ''),
+      };
+    }
+  } catch {
+    // fallback to local cache below
+  }
+  const local = readLocalStore().orders[orderId];
+  return {
+    proofImageBase64: String(local?.proofImageBase64 || ''),
+    paymentScreenshot: String(local?.paymentScreenshot || ''),
+    appealProof: String(local?.appealProof || ''),
+  };
+}
+
+export async function fetchMarketOrderProofMedia(marketOrderId: string): Promise<{
+  proofImageBase64: string;
+  paymentScreenshot: string;
+  qrUrl: string;
+}> {
+  if (!marketOrderId) return { proofImageBase64: '', paymentScreenshot: '', qrUrl: '' };
+  try {
+    await waitForAuthReady();
+    const snap = await getDoc(doc(getFirestoreDb(), 'marketOrders', marketOrderId));
+    if (snap.exists()) {
+      const d = snap.data() as Partial<MarketOrder>;
+      return {
+        proofImageBase64: String(d.proofImageBase64 || ''),
+        paymentScreenshot: String(d.paymentScreenshot || ''),
+        qrUrl: String(d.qrUrl || ''),
+      };
+    }
+  } catch {
+    // fallback to local cache below
+  }
+  const local = readLocalStore().marketOrders[marketOrderId];
+  return {
+    proofImageBase64: String(local?.proofImageBase64 || ''),
+    paymentScreenshot: String(local?.paymentScreenshot || ''),
+    qrUrl: String(local?.qrUrl || ''),
+  };
+}
+
+export async function fetchUsdtOrderProofMedia(orderId: string): Promise<{
+  screenshotUrl: string;
+}> {
+  if (!orderId) return { screenshotUrl: '' };
+  try {
+    await waitForAuthReady();
+    const snap = await getDoc(doc(getFirestoreDb(), 'usdtOrders', orderId));
+    if (snap.exists()) {
+      const d = snap.data() as Partial<UsdtOrder>;
+      return { screenshotUrl: String(d.screenshotUrl || '') };
+    }
+  } catch {
+    // fallback to local cache below
+  }
+  const local = readLocalStore().usdtOrders[orderId];
+  return { screenshotUrl: String(local?.screenshotUrl || '') };
+}
+
+export async function fetchAppealProofMedia(appealId: string): Promise<{
+  screenshotUrl: string;
+  videoProofUrl: string;
+}> {
+  if (!appealId) return { screenshotUrl: '', videoProofUrl: '' };
+  try {
+    await ensureAdminFirebaseAuth();
+    const snap = await getDoc(doc(getFirestoreDb(), 'appeals', appealId));
+    if (snap.exists()) {
+      const d = snap.data() as Partial<AppealRecord>;
+      return {
+        screenshotUrl: String(d.screenshotUrl || ''),
+        videoProofUrl: String(d.videoProofUrl || ''),
+      };
+    }
+  } catch {
+    // fallback to local cache below
+  }
+  const local = readLocalStore().appeals[appealId];
+  return {
+    screenshotUrl: String(local?.screenshotUrl || ''),
+    videoProofUrl: String(local?.videoProofUrl || ''),
+  };
+}
 
 export function getLocalCachedSettings(): AppSettings {
   const store = readLocalStore();
@@ -806,7 +954,10 @@ export function getLocalCachedUser(uid: string): UserRecord | null {
   return null;
 }
 
-export async function getUserTransactions(uid: string): Promise<TransactionRecord[]> {
+export async function getUserTransactions(
+  uid: string,
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<TransactionRecord[]> {
   if (!uid) return [];
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
@@ -814,7 +965,7 @@ export async function getUserTransactions(uid: string): Promise<TransactionRecor
     const q = fsQuery(
       collection(firestoreDb, 'transactions'),
       where('uid', '==', uid),
-      limit(25)
+      limit(limitCount)
     );
     const snap = await getDocs(q);
     const list = snap.docs
@@ -857,7 +1008,8 @@ export async function getUserTransactions(uid: string): Promise<TransactionRecor
         balanceAfter: Number(tx.balanceAfter || 0),
         createdAt: Number(tx.createdAt || 0),
       }))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limitCount);
   }
 }
 
@@ -910,13 +1062,14 @@ export function subscribeUserProfileRealtime(
 export function subscribeUserOrdersRealtime(
   uid: string,
   onOrders: (orders: OrderRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   if (!uid) return () => {};
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'orders'), where('uid', '==', uid), limit(25));
+  const q = fsQuery(collection(firestoreDb, 'orders'), where('uid', '==', uid), limit(limitCount));
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -938,7 +1091,7 @@ export function subscribeUserOrdersRealtime(
         store.orders[orderId] = rest;
       }
       writeLocalStore(store);
-      onOrders(list);
+      onOrders(list.map(stripOrderProofForList));
     },
     (err) => {
       if (disposed) return;
@@ -960,13 +1113,18 @@ export function subscribeUserOrdersRealtime(
 export function subscribeUserUsdtOrdersRealtime(
   uid: string,
   onUsdtOrders: (orders: UsdtOrder[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   if (!uid) return () => {};
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'usdtOrders'), where('userId', '==', uid), limit(25));
+  const q = fsQuery(
+    collection(firestoreDb, 'usdtOrders'),
+    where('userId', '==', uid),
+    limit(limitCount)
+  );
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -988,7 +1146,7 @@ export function subscribeUserUsdtOrdersRealtime(
         store.usdtOrders[id] = rest;
       }
       writeLocalStore(store);
-      onUsdtOrders(list);
+      onUsdtOrders(list.map(stripUsdtOrderProofForList));
     },
     (err) => {
       if (disposed) return;
@@ -1010,13 +1168,18 @@ export function subscribeUserUsdtOrdersRealtime(
 export function subscribeUserTransactionsRealtime(
   uid: string,
   onTransactions: (transactions: TransactionRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   if (!uid) return () => {};
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const q = fsQuery(collection(firestoreDb, 'transactions'), where('uid', '==', uid), limit(25));
+  const q = fsQuery(
+    collection(firestoreDb, 'transactions'),
+    where('uid', '==', uid),
+    limit(limitCount)
+  );
   const unsub = onSnapshot(
     q,
     (snap) => {
@@ -1121,7 +1284,8 @@ export async function markNotificationRead(notifId: string): Promise<void> {
 
 export function subscribeMarketOrdersRealtime(
   onMarketOrders: (items: MarketOrder[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   const firestoreDb = getFirestoreDb();
   let disposed = false;
@@ -1129,7 +1293,7 @@ export function subscribeMarketOrdersRealtime(
   const q = fsQuery(
     collection(firestoreDb, 'marketOrders'),
     orderBy('createdAt', 'desc'),
-    limit(25)
+    limit(limitCount)
   );
   const unsub = onSnapshot(
     q,
@@ -1153,7 +1317,7 @@ export function subscribeMarketOrdersRealtime(
         store.marketOrders[id] = rest;
       }
       writeLocalStore(store);
-      onMarketOrders(list);
+      onMarketOrders(list.map(stripMarketOrderProofForList));
     },
     (err) => {
       if (disposed) return;
@@ -1174,7 +1338,8 @@ export function subscribeMarketOrdersRealtime(
 
 export function subscribeAdminOrdersRealtime(
   onOrders: (orders: OrderRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   const firestoreDb = getFirestoreDb();
   let disposed = false;
@@ -1182,7 +1347,7 @@ export function subscribeAdminOrdersRealtime(
   const q = fsQuery(
     collection(firestoreDb, 'orders'),
     orderBy('createdAt', 'desc'),
-    limit(25)
+    limit(limitCount)
   );
   const unsub = onSnapshot(
     q,
@@ -1205,7 +1370,7 @@ export function subscribeAdminOrdersRealtime(
         store.orders[orderId] = rest;
       }
       writeLocalStore(store);
-      onOrders(list);
+      onOrders(list.map(stripOrderProofForList));
     },
     (err) => {
       if (disposed) return;
@@ -1226,7 +1391,8 @@ export function subscribeAdminOrdersRealtime(
 
 export function subscribeAdminUsdtOrdersRealtime(
   onOrders: (orders: UsdtOrder[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   const firestoreDb = getFirestoreDb();
   let disposed = false;
@@ -1234,7 +1400,7 @@ export function subscribeAdminUsdtOrdersRealtime(
   const q = fsQuery(
     collection(firestoreDb, 'usdtOrders'),
     orderBy('createdAt', 'desc'),
-    limit(25)
+    limit(limitCount)
   );
   const unsub = onSnapshot(
     q,
@@ -1257,7 +1423,7 @@ export function subscribeAdminUsdtOrdersRealtime(
         store.usdtOrders[id] = rest;
       }
       writeLocalStore(store);
-      onOrders(list);
+      onOrders(list.map(stripUsdtOrderProofForList));
     },
     (err) => {
       if (disposed) return;
@@ -1706,13 +1872,20 @@ export async function ensureAdminFirebaseAuth(): Promise<void> {
 
 export function subscribeAllUsersRealtime(
   onUsers: (users: UserRecord[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
 ): () => void {
   const firestoreDb = getFirestoreDb();
   let disposed = false;
 
-  const unsub = onSnapshot(
+  const q = fsQuery(
     collection(firestoreDb, 'users'),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+
+  const unsub = onSnapshot(
+    q,
     (snap) => {
       if (disposed) return;
       const list = snap.docs
@@ -2203,11 +2376,13 @@ export async function getUserById(uid: string): Promise<UserRecord | null> {
   }
 }
 
-export async function getAllUsers(): Promise<UserRecord[]> {
+export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<UserRecord[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
-    const snap = await getDocs(collection(firestoreDb, 'users'));
+    const snap = await getDocs(
+      fsQuery(collection(firestoreDb, 'users'), orderBy('createdAt', 'desc'), limit(limitCount))
+    );
     const list = snap.docs
       .map((docSnap) =>
         normalizeUserRecord(
@@ -2233,6 +2408,32 @@ export async function getAllUsers(): Promise<UserRecord[]> {
     }
     throw new Error(getReadableFirebaseError(err, 'Failed to fetch users from Firestore.'));
   }
+}
+
+export async function loadMoreAdminUsers(
+  beforeCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<UserRecord[]> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const q = fsQuery(
+    collection(firestoreDb, 'users'),
+    where('createdAt', '<', beforeCreatedAt),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) =>
+      normalizeUserRecord(
+        docSnap.id,
+        docSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+          phone?: unknown;
+          balance?: unknown;
+        }
+      )
+    )
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export async function toggleUserStatus(uid: string, nextStatus: UserStatus): Promise<void> {
@@ -3122,7 +3323,10 @@ export async function createSellInrOrder(input: {
   };
 }
 
-export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
+export async function getUserOrders(
+  uid: string,
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<OrderRecord[]> {
   if (!uid) return [];
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
@@ -3140,7 +3344,7 @@ export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
     const q = fsQuery(
       collection(firestoreDb, 'orders'),
       where('uid', '==', uid),
-      limit(25)
+      limit(limitCount)
     );
     const snap = await getDocs(q);
     const list = snap.docs
@@ -3160,7 +3364,7 @@ export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
       store.orders[orderId] = rest;
     }
     writeLocalStore(store);
-    return list;
+    return list.map(stripOrderProofForList);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.LIST, `orders?uid=${uid}`);
@@ -3168,17 +3372,18 @@ export async function getUserOrders(uid: string): Promise<OrderRecord[]> {
     const store = readLocalStore();
     return Object.entries(store.orders)
       .filter(([, o]) => o && o.uid === uid)
-      .map(([orderId, o]) => ({ orderId, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      .map(([orderId, o]) => stripOrderProofForList({ orderId, ...o }))
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, limitCount);
   }
 }
 
-export async function getAllOrders(): Promise<OrderRecord[]> {
+export async function getAllOrders(limitCount = DEFAULT_QUERY_LIMIT): Promise<OrderRecord[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
     const snap = await getDocs(
-      fsQuery(collection(firestoreDb, 'orders'), orderBy('createdAt', 'desc'), limit(25))
+      fsQuery(collection(firestoreDb, 'orders'), orderBy('createdAt', 'desc'), limit(limitCount))
     );
     const list = snap.docs
       .map((docSnap) => {
@@ -3197,7 +3402,7 @@ export async function getAllOrders(): Promise<OrderRecord[]> {
       store.orders[orderId] = rest;
     }
     writeLocalStore(store);
-    return list;
+    return list.map(stripOrderProofForList);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.LIST, 'orders');
@@ -3205,9 +3410,57 @@ export async function getAllOrders(): Promise<OrderRecord[]> {
     const store = readLocalStore();
     return Object.entries(store.orders)
       .filter(([, o]) => Boolean(o))
-      .map(([orderId, o]) => ({ orderId, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      .map(([orderId, o]) => stripOrderProofForList({ orderId, ...o }))
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, limitCount);
   }
+}
+
+export async function loadMoreAdminOrders(
+  beforeCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<OrderRecord[]> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const q = fsQuery(
+    collection(firestoreDb, 'orders'),
+    where('createdAt', '<', beforeCreatedAt),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) => {
+      const data = docSnap.data() as Omit<OrderRecord, 'orderId'>;
+      return stripOrderProofForList({
+        ...data,
+        orderId: docSnap.id,
+        createdAt: parseTimestampMs(data.createdAt),
+      } as OrderRecord);
+    })
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+async function resolveUserByReferralCode(code: string): Promise<UserRecord | null> {
+  const cleanCode = (code || '').trim().toUpperCase();
+  if (!cleanCode) return null;
+  const firestoreDb = getFirestoreDb();
+  try {
+    const codeSnap = await getDoc(doc(firestoreDb, 'referralCodes', cleanCode));
+    if (codeSnap.exists()) {
+      const ownerUid = String((codeSnap.data() as { ownerUid?: string }).ownerUid || '');
+      if (ownerUid) {
+        return await getUserById(ownerUid);
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  const store = readLocalStore();
+  const entry = Object.entries(store.users).find(
+    ([, u]) => u && (u.referralCode || '').trim().toUpperCase() === cleanCode
+  );
+  return entry ? normalizeUserRecord(entry[0], entry[1]) : null;
 }
 
 async function creditReferralCommissionsForBuyOrderFirestore(
@@ -3234,17 +3487,14 @@ async function creditReferralCommissionsForBuyOrderFirestore(
     const orderAmount = Number(confirmedOrder.amount || 0);
     if (orderAmount <= 0) return;
 
-    const allUsers = await getAllUsers();
-    const buyer = allUsers.find((u) => u.uid === confirmedOrder.uid);
+    const buyer = await getUserById(confirmedOrder.uid);
     if (!buyer) return;
 
     const buyerRefCode = (buyer.referredBy || '').trim().toUpperCase();
     if (!buyerRefCode) return;
 
-    const levelAUser = allUsers.find(
-      (u) => u.uid !== buyer.uid && (u.referralCode || '').trim().toUpperCase() === buyerRefCode
-    );
-    if (!levelAUser) return;
+    const levelAUser = await resolveUserByReferralCode(buyerRefCode);
+    if (!levelAUser || levelAUser.uid === buyer.uid) return;
 
     const levelAComm = Math.round(orderAmount * 0.005 * 100) / 100;
     if (levelAComm > 0) {
@@ -3282,13 +3532,8 @@ async function creditReferralCommissionsForBuyOrderFirestore(
 
     const levelBCode = (levelAUser.referredBy || '').trim().toUpperCase();
     if (!levelBCode) return;
-    const levelBUser = allUsers.find(
-      (u) =>
-        u.uid !== buyer.uid &&
-        u.uid !== levelAUser.uid &&
-        (u.referralCode || '').trim().toUpperCase() === levelBCode
-    );
-    if (!levelBUser) return;
+    const levelBUser = await resolveUserByReferralCode(levelBCode);
+    if (!levelBUser || levelBUser.uid === buyer.uid || levelBUser.uid === levelAUser.uid) return;
 
     const levelBComm = Math.round(orderAmount * 0.0025 * 100) / 100;
     if (levelBComm > 0) {
@@ -3846,12 +4091,18 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
   }
 }
 
-export async function getAllMarketOrders(): Promise<MarketOrder[]> {
+export async function getAllMarketOrders(
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<MarketOrder[]> {
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
   try {
     const snap = await getDocs(
-      fsQuery(collection(firestoreDb, 'marketOrders'), orderBy('createdAt', 'desc'), limit(25))
+      fsQuery(
+        collection(firestoreDb, 'marketOrders'),
+        orderBy('createdAt', 'desc'),
+        limit(limitCount)
+      )
     );
     const list = snap.docs
       .map((docSnap) => {
@@ -3871,16 +4122,42 @@ export async function getAllMarketOrders(): Promise<MarketOrder[]> {
       store.marketOrders[id] = rest;
     }
     writeLocalStore(store);
-    return list;
+    return list.map(stripMarketOrderProofForList);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.LIST, 'marketOrders');
     }
     const store = readLocalStore();
     return Object.entries(store.marketOrders)
-      .map(([id, m]) => ({ ...m, id }))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .map(([id, m]) => stripMarketOrderProofForList({ ...m, id }))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limitCount);
   }
+}
+
+export async function loadMoreAdminMarketOrders(
+  beforeCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<MarketOrder[]> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const q = fsQuery(
+    collection(firestoreDb, 'marketOrders'),
+    where('createdAt', '<', beforeCreatedAt),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) => {
+      const data = docSnap.data() as Omit<MarketOrder, 'id'>;
+      return stripMarketOrderProofForList({
+        ...data,
+        id: docSnap.id,
+        createdAt: parseTimestampMs(data.createdAt),
+      } as MarketOrder);
+    })
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 }
 
 export function buildPoolMarketOrdersSnapshot(
@@ -4661,12 +4938,18 @@ export async function submitAppeal(input: {
   }
 }
 
-export async function getAllAppeals(): Promise<AppealRecord[]> {
+export async function getAllAppeals(
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<AppealRecord[]> {
   await ensureAdminFirebaseAuth();
   const firestoreDb = getFirestoreDb();
   try {
     const snap = await getDocs(
-      fsQuery(collection(firestoreDb, 'appeals'), orderBy('appealCreatedAt', 'desc'), limit(25))
+      fsQuery(
+        collection(firestoreDb, 'appeals'),
+        orderBy('appealCreatedAt', 'desc'),
+        limit(limitCount)
+      )
     );
     const list = snap.docs
       .map((docSnap) => {
@@ -4685,16 +4968,42 @@ export async function getAllAppeals(): Promise<AppealRecord[]> {
       store.appeals[id] = rest;
     }
     writeLocalStore(store);
-    return list;
+    return list.map(stripAppealProofForList);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleFirestoreError(err, OperationType.LIST, 'appeals');
     }
     const store = readLocalStore();
     return Object.entries(store.appeals)
-      .map(([id, a]) => ({ ...a, id }))
-      .sort((a, b) => Number(b.appealCreatedAt || 0) - Number(a.appealCreatedAt || 0));
+      .map(([id, a]) => stripAppealProofForList({ ...a, id }))
+      .sort((a, b) => Number(b.appealCreatedAt || 0) - Number(a.appealCreatedAt || 0))
+      .slice(0, limitCount);
   }
+}
+
+export async function loadMoreAdminAppeals(
+  beforeAppealCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<AppealRecord[]> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const q = fsQuery(
+    collection(firestoreDb, 'appeals'),
+    where('appealCreatedAt', '<', beforeAppealCreatedAt),
+    orderBy('appealCreatedAt', 'desc'),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) => {
+      const data = docSnap.data() as Omit<AppealRecord, 'id'>;
+      return stripAppealProofForList({
+        ...data,
+        id: docSnap.id,
+        appealCreatedAt: parseTimestampMs(data.appealCreatedAt),
+      } as AppealRecord);
+    })
+    .sort((a, b) => Number(b.appealCreatedAt || 0) - Number(a.appealCreatedAt || 0));
 }
 
 export async function resolveAppeal(input: {
@@ -6084,7 +6393,10 @@ export async function submitUsdtOrder(input: {
   }
 }
 
-export async function getUserUsdtOrders(uid: string): Promise<UsdtOrder[]> {
+export async function getUserUsdtOrders(
+  uid: string,
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<UsdtOrder[]> {
   if (!uid) return [];
   await waitForAuthReady();
   const firestoreDb = getFirestoreDb();
@@ -6092,17 +6404,17 @@ export async function getUserUsdtOrders(uid: string): Promise<UsdtOrder[]> {
     const q = fsQuery(
       collection(firestoreDb, 'usdtOrders'),
       where('userId', '==', uid),
-      limit(25)
+      limit(limitCount)
     );
     const snap = await getDocs(q);
     return snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
-        return {
+        return stripUsdtOrderProofForList({
           ...data,
           id: docSnap.id,
           createdAt: parseTimestampMs(data.createdAt),
-        } as UsdtOrder;
+        } as UsdtOrder);
       })
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   } catch (err) {
@@ -6112,26 +6424,33 @@ export async function getUserUsdtOrders(uid: string): Promise<UsdtOrder[]> {
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
       .filter(([, o]) => o && o.userId === uid)
-      .map(([id, o]) => ({ id, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      .map(([id, o]) => stripUsdtOrderProofForList({ id, ...o }))
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, limitCount);
   }
 }
 
-export async function getAllUsdtOrders(): Promise<UsdtOrder[]> {
+export async function getAllUsdtOrders(
+  limitCount = DEFAULT_QUERY_LIMIT
+): Promise<UsdtOrder[]> {
   await ensureAdminFirebaseAuth();
   const firestoreDb = getFirestoreDb();
   try {
     const snap = await getDocs(
-      fsQuery(collection(firestoreDb, 'usdtOrders'), orderBy('createdAt', 'desc'), limit(25))
+      fsQuery(
+        collection(firestoreDb, 'usdtOrders'),
+        orderBy('createdAt', 'desc'),
+        limit(limitCount)
+      )
     );
     return snap.docs
       .map((docSnap) => {
         const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
-        return {
+        return stripUsdtOrderProofForList({
           ...data,
           id: docSnap.id,
           createdAt: parseTimestampMs(data.createdAt),
-        } as UsdtOrder;
+        } as UsdtOrder);
       })
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   } catch (err) {
@@ -6141,9 +6460,35 @@ export async function getAllUsdtOrders(): Promise<UsdtOrder[]> {
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
       .filter(([, o]) => Boolean(o))
-      .map(([id, o]) => ({ id, ...o }))
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      .map(([id, o]) => stripUsdtOrderProofForList({ id, ...o }))
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, limitCount);
   }
+}
+
+export async function loadMoreAdminUsdtOrders(
+  beforeCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<UsdtOrder[]> {
+  await ensureAdminFirebaseAuth();
+  const firestoreDb = getFirestoreDb();
+  const q = fsQuery(
+    collection(firestoreDb, 'usdtOrders'),
+    where('createdAt', '<', beforeCreatedAt),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((docSnap) => {
+      const data = docSnap.data() as Omit<UsdtOrder, 'id'>;
+      return stripUsdtOrderProofForList({
+        ...data,
+        id: docSnap.id,
+        createdAt: parseTimestampMs(data.createdAt),
+      } as UsdtOrder);
+    })
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
 
 export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): Promise<void> {

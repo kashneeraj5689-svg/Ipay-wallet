@@ -227,7 +227,7 @@ export function ClaimMarketOrderModal({
     if (!file) return;
     setCompressing(true);
     try {
-      const base64 = await compressImageToBase64(file, 800, 0.62);
+      const base64 = await compressImageToBase64(file, 800, 0.6);
       setProofBase64(base64);
       setProofSizeKb(Math.round((base64.length * 3) / 4 / 1024));
       showToast('Screenshot compressed and attached', 'success');

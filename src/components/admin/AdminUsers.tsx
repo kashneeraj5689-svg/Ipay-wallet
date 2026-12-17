@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   ShieldCheck,
@@ -37,6 +37,9 @@ interface AdminUsersProps {
   users: UserRecord[];
   bankAccounts: Record<string, BankAccount>;
   paymentMethodsMap?: Record<string, UserPaymentMethods>;
+  hasMoreUsers?: boolean;
+  loadingMoreUsers?: boolean;
+  onLoadMoreUsers?: () => void;
   onUpdated: () => Promise<void>;
 }
 
@@ -130,28 +133,238 @@ function resolveUserMethods(
   };
 }
 
-export function AdminUsers({
+interface UserQrModalPayload {
+  user: UserRecord;
+  upiId: string;
+  holderName?: string;
+  upiApp?: string;
+  qrUrl: string;
+  bankSummary?: string;
+}
+
+interface AdminUserRowProps {
+  user: UserRecord;
+  methods: UserPaymentMethods;
+  busy: boolean;
+  onCopy: (value: string, label: string) => void;
+  onOpenDetails: (user: UserRecord) => void;
+  onOpenBalance: (user: UserRecord) => void;
+  onToggleStatus: (user: UserRecord) => void;
+  onOpenQr: (payload: UserQrModalPayload) => void;
+}
+
+const AdminUserRow = memo(function AdminUserRow({
+  user,
+  methods,
+  busy,
+  onCopy,
+  onOpenDetails,
+  onOpenBalance,
+  onToggleStatus,
+  onOpenQr,
+}: AdminUserRowProps) {
+  const primaryBank = methods.bank[0];
+  return (
+    <tr className="hover:bg-slate-50/70 align-top">
+      <td className="py-3.5 px-4">
+        <button
+          type="button"
+          onClick={() => onOpenDetails(user)}
+          className="text-left group cursor-pointer"
+        >
+          <div className="flex items-center gap-1.5">
+            <p className="font-bold text-[#0F172A] group-hover:text-[#1E40AF] transition-colors">
+              {user.name}
+            </p>
+            {user.role === 'admin' && (
+              <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
+                Admin
+              </span>
+            )}
+          </div>
+          <p className="text-xs font-mono text-slate-600">+91 {user.mobile}</p>
+          {user.email && <p className="text-xs text-slate-500">{user.email}</p>}
+          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums flex items-center gap-1">
+            <span>Joined {formatDateTime(user.createdAt)}</span>
+            <span className="text-[#1E40AF] font-semibold underline">· View Details</span>
+          </p>
+        </button>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-mono text-xs font-semibold text-[#0F172A]">{user.referralCode}</p>
+        {user.referredBy && (
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            By: <span className="font-mono">{user.referredBy}</span>
+          </p>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        <p>{formatINR(user.walletBalance)}</p>
+        {Number(user.frozenBalance || 0) > 0 && (
+          <p className="text-[11px] font-semibold text-amber-700 mt-0.5">
+            Reserved: {formatINR(user.frozenBalance || 0)}
+          </p>
+        )}
+        {Number(user.appealHoldBalance || 0) > 0 && (
+          <p className="text-[11px] font-semibold text-rose-600 mt-0.5">
+            Dispute Hold: {formatINR(user.appealHoldBalance || 0)}
+          </p>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981] whitespace-nowrap">
+        {formatINR(user.totalCommission)}
+      </td>
+      <td className="py-3.5 px-4 min-w-[270px]">
+        <div className="text-xs space-y-2">
+          {/* Linked / Saved UPIs */}
+          {methods.upi.length > 0 ? (
+            <div className="space-y-1.5">
+              {methods.upi.map((upiItem) => (
+                <div
+                  key={upiItem.id || upiItem.upiId}
+                  className="rounded-lg bg-blue-50/70 border border-blue-200/80 px-2.5 py-1.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-[#1E40AF] break-all">
+                      {upiItem.upiId}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onCopy(upiItem.upiId, 'UPI ID')}
+                      className="shrink-0 min-h-[24px] px-2 rounded-md bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      title={`Copy ${upiItem.upiId}`}
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="truncate">
+                      {upiItem.holderName || 'UPI User'}
+                      {upiItem.upiApp ? ` · ${upiItem.upiApp.toUpperCase()}` : ''}
+                    </span>
+                    {upiItem.qrBase64 && isValidSafeImageUrl(upiItem.qrBase64) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenQr({
+                            user,
+                            upiId: upiItem.upiId,
+                            holderName: upiItem.holderName,
+                            upiApp: upiItem.upiApp,
+                            qrUrl: upiItem.qrBase64 || '',
+                            bankSummary: primaryBank
+                              ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                              : undefined,
+                          })
+                        }
+                        className="shrink-0 px-1.5 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <QrCode className="w-3 h-3" />
+                        QR
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px] font-medium">
+              No UPI Linked
+            </span>
+          )}
+
+          {/* Linked Bank Summary */}
+          {methods.bank.length > 0 && (
+            <div className="pt-0.5 space-y-0.5">
+              {methods.bank.map((bankItem) => (
+                <div key={bankItem.id || bankItem.accountNumber} className="text-[11px]">
+                  <p className="font-semibold text-[#0F172A]">
+                    {bankItem.bankName} · {bankItem.accountHolder}
+                  </p>
+                  <p className="font-mono text-slate-600">
+                    A/C {bankItem.accountNumber} · {bankItem.ifsc}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        {user.status === 'active' ? (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <ShieldCheck className="w-3 h-3 text-[#10B981]" />
+            Active
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 text-red-700 border border-red-200">
+            <ShieldBan className="w-3 h-3 text-red-600" />
+            Blocked
+          </span>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => onOpenDetails(user)}
+            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            Details
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenBalance(user)}
+            className="min-h-[34px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            Edit Balance
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onToggleStatus(user)}
+            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              user.status === 'active'
+                ? 'bg-red-50 hover:bg-red-100 border border-red-200 text-red-700'
+                : 'bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700'
+            }`}
+          >
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {user.status === 'active' ? 'Block' : 'Unblock'}
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export const AdminUsers = memo(function AdminUsers({
   users = [],
   bankAccounts = {},
   paymentMethodsMap = {},
+  hasMoreUsers = false,
+  loadingMoreUsers = false,
+  onLoadMoreUsers,
   onUpdated,
 }: AdminUsersProps) {
   const { showToast } = useToast();
-  const safeUsers = Array.isArray(users) ? users : [];
-  const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
-  const safePaymentMethods =
-    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+  const safeUsers = useMemo(() => (Array.isArray(users) ? users : []), [users]);
+  const safeBankAccounts = useMemo(
+    () => (bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {}),
+    [bankAccounts]
+  );
+  const safePaymentMethods = useMemo(
+    () => (paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {}),
+    [paymentMethodsMap]
+  );
 
   const [search, setSearch] = useState('');
   const [togglingUid, setTogglingUid] = useState<string | null>(null);
-  const [qrModal, setQrModal] = useState<{
-    user: UserRecord;
-    upiId: string;
-    holderName?: string;
-    upiApp?: string;
-    qrUrl: string;
-    bankSummary?: string;
-  } | null>(null);
+  const [qrModal, setQrModal] = useState<UserQrModalPayload | null>(null);
   const [balanceModalUser, setBalanceModalUser] = useState<UserRecord | null>(null);
   const [balanceMode, setBalanceMode] = useState<'add' | 'deduct' | 'set'>('add');
   const [balanceAmountStr, setBalanceAmountStr] = useState('');
@@ -191,63 +404,78 @@ export function AdminUsers({
     };
   }, [detailsUser?.uid]);
 
-  const handleCopy = async (value: string, label: string) => {
-    if (!value) return;
-    const ok = await copyText(value);
-    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
-  };
-
-  const q = search.trim().toLowerCase();
-  const filtered = safeUsers.filter((u) => {
-    if (!q) return true;
-    const methods = resolveUserMethods(u.uid, safePaymentMethods, safeBankAccounts);
-    const upiMatch = methods.upi.some(
-      (item) =>
-        (item.upiId || '').toLowerCase().includes(q) ||
-        (item.holderName || '').toLowerCase().includes(q) ||
-        (item.upiApp || '').toLowerCase().includes(q)
-    );
-    const bankMatch = methods.bank.some(
-      (item) =>
-        (item.bankName || '').toLowerCase().includes(q) ||
-        (item.accountNumber || '').includes(q) ||
-        (item.ifsc || '').toLowerCase().includes(q) ||
-        (item.accountHolder || '').toLowerCase().includes(q)
-    );
-    return (
-      (u.name || '').toLowerCase().includes(q) ||
-      (u.mobile || '').includes(q) ||
-      (u.email || '').toLowerCase().includes(q) ||
-      (u.referralCode || '').toLowerCase().includes(q) ||
-      (u.uid || '').toLowerCase().includes(q) ||
-      upiMatch ||
-      bankMatch
-    );
-  });
-
-  const handleToggleStatus = async (user: UserRecord) => {
-    const nextStatus = user.status === 'active' ? 'blocked' : 'active';
-    setTogglingUid(user.uid);
-    try {
-      await toggleUserStatus(user.uid, nextStatus);
+  const handleCopy = useCallback(
+    async (value: string, label: string) => {
+      if (!value) return;
+      const ok = await copyText(value);
       showToast(
-        `${user.name} is now ${nextStatus === 'active' ? 'Active' : 'Blocked'}.`,
-        nextStatus === 'active' ? 'success' : 'info'
+        ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`,
+        ok ? 'success' : 'error'
       );
-      await onUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Status update failed.', 'error');
-    } finally {
-      setTogglingUid(null);
-    }
-  };
+    },
+    [showToast]
+  );
 
-  const openBalanceModal = (user: UserRecord) => {
+  const filteredWithMethods = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list: Array<{ user: UserRecord; methods: UserPaymentMethods }> = [];
+    for (const u of safeUsers) {
+      const methods = resolveUserMethods(u.uid, safePaymentMethods, safeBankAccounts);
+      if (q) {
+        const upiMatch = methods.upi.some(
+          (item) =>
+            (item.upiId || '').toLowerCase().includes(q) ||
+            (item.holderName || '').toLowerCase().includes(q) ||
+            (item.upiApp || '').toLowerCase().includes(q)
+        );
+        const bankMatch = methods.bank.some(
+          (item) =>
+            (item.bankName || '').toLowerCase().includes(q) ||
+            (item.accountNumber || '').includes(q) ||
+            (item.ifsc || '').toLowerCase().includes(q) ||
+            (item.accountHolder || '').toLowerCase().includes(q)
+        );
+        const matches =
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.mobile || '').includes(q) ||
+          (u.email || '').toLowerCase().includes(q) ||
+          (u.referralCode || '').toLowerCase().includes(q) ||
+          (u.uid || '').toLowerCase().includes(q) ||
+          upiMatch ||
+          bankMatch;
+        if (!matches) continue;
+      }
+      list.push({ user: u, methods });
+    }
+    return list;
+  }, [safeUsers, search, safePaymentMethods, safeBankAccounts]);
+
+  const handleToggleStatus = useCallback(
+    async (user: UserRecord) => {
+      const nextStatus = user.status === 'active' ? 'blocked' : 'active';
+      setTogglingUid(user.uid);
+      try {
+        await toggleUserStatus(user.uid, nextStatus);
+        showToast(
+          `${user.name} is now ${nextStatus === 'active' ? 'Active' : 'Blocked'}.`,
+          nextStatus === 'active' ? 'success' : 'info'
+        );
+        await onUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Status update failed.', 'error');
+      } finally {
+        setTogglingUid(null);
+      }
+    },
+    [onUpdated, showToast]
+  );
+
+  const openBalanceModal = useCallback((user: UserRecord) => {
     setBalanceModalUser(user);
     setBalanceMode('add');
     setBalanceAmountStr('');
     setBalanceReason('');
-  };
+  }, []);
 
   const handleUpdateBalance = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -316,9 +544,18 @@ export function AdminUsers({
     }
   };
 
-  const modalMethods = detailsUser
-    ? resolveUserMethods(detailsUser.uid, safePaymentMethods, safeBankAccounts, liveDetailsMethods)
-    : { upi: [], bank: [] };
+  const modalMethods = useMemo(
+    () =>
+      detailsUser
+        ? resolveUserMethods(
+            detailsUser.uid,
+            safePaymentMethods,
+            safeBankAccounts,
+            liveDetailsMethods
+          )
+        : { upi: [], bank: [] },
+    [detailsUser, safePaymentMethods, safeBankAccounts, liveDetailsMethods]
+  );
 
   return (
     <div className="space-y-5">
@@ -345,7 +582,7 @@ export function AdminUsers({
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {filtered.length === 0 ? (
+        {filteredWithMethods.length === 0 ? (
           <div className="px-5 py-12 text-center text-sm text-slate-500">
             No matching users found.
           </div>
@@ -364,200 +601,48 @@ export function AdminUsers({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filtered.map((user) => {
-                  const methods = resolveUserMethods(user.uid, safePaymentMethods, safeBankAccounts);
-                  const primaryBank = methods.bank[0];
-                  const busy = togglingUid === user.uid;
-                  return (
-                    <tr key={user.uid} className="hover:bg-slate-50/70 align-top">
-                      <td className="py-3.5 px-4">
-                        <button
-                          type="button"
-                          onClick={() => setDetailsUser(user)}
-                          className="text-left group cursor-pointer"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <p className="font-bold text-[#0F172A] group-hover:text-[#1E40AF] transition-colors">
-                              {user.name}
-                            </p>
-                            {user.role === 'admin' && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#0B2545] text-white text-[10px] font-bold uppercase">
-                                Admin
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs font-mono text-slate-600">+91 {user.mobile}</p>
-                          {user.email && <p className="text-xs text-slate-500">{user.email}</p>}
-                          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums flex items-center gap-1">
-                            <span>Joined {formatDateTime(user.createdAt)}</span>
-                            <span className="text-[#1E40AF] font-semibold underline">
-                              · View Details
-                            </span>
-                          </p>
-                        </button>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        <p className="font-mono text-xs font-semibold text-[#0F172A]">
-                          {user.referralCode}
-                        </p>
-                        {user.referredBy && (
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            By: <span className="font-mono">{user.referredBy}</span>
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                        <p>{formatINR(user.walletBalance)}</p>
-                        {Number(user.frozenBalance || 0) > 0 && (
-                          <p className="text-[11px] font-semibold text-amber-700 mt-0.5">
-                            Reserved: {formatINR(user.frozenBalance || 0)}
-                          </p>
-                        )}
-                        {Number(user.appealHoldBalance || 0) > 0 && (
-                          <p className="text-[11px] font-semibold text-rose-600 mt-0.5">
-                            Dispute Hold: {formatINR(user.appealHoldBalance || 0)}
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981] whitespace-nowrap">
-                        {formatINR(user.totalCommission)}
-                      </td>
-                      <td className="py-3.5 px-4 min-w-[270px]">
-                        <div className="text-xs space-y-2">
-                          {/* Linked / Saved UPIs */}
-                          {methods.upi.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {methods.upi.map((upiItem) => (
-                                <div
-                                  key={upiItem.id || upiItem.upiId}
-                                  className="rounded-lg bg-blue-50/70 border border-blue-200/80 px-2.5 py-1.5 space-y-1"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-mono font-semibold text-[#1E40AF] break-all">
-                                      {upiItem.upiId}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleCopy(upiItem.upiId, 'UPI ID')}
-                                      className="shrink-0 min-h-[24px] px-2 rounded-md bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                      title={`Copy ${upiItem.upiId}`}
-                                    >
-                                      <Copy className="w-3 h-3" />
-                                      Copy
-                                    </button>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                                    <span className="truncate">
-                                      {upiItem.holderName || 'UPI User'}
-                                      {upiItem.upiApp ? ` · ${upiItem.upiApp.toUpperCase()}` : ''}
-                                    </span>
-                                    {upiItem.qrBase64 && isValidSafeImageUrl(upiItem.qrBase64) && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setQrModal({
-                                            user,
-                                            upiId: upiItem.upiId,
-                                            holderName: upiItem.holderName,
-                                            upiApp: upiItem.upiApp,
-                                            qrUrl: upiItem.qrBase64 || '',
-                                            bankSummary: primaryBank
-                                              ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
-                                              : undefined,
-                                          })
-                                        }
-                                        className="shrink-0 px-1.5 py-0.5 rounded bg-white hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                      >
-                                        <QrCode className="w-3 h-3" />
-                                        QR
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px] font-medium">
-                              No UPI Linked
-                            </span>
-                          )}
-
-                          {/* Linked Bank Summary */}
-                          {methods.bank.length > 0 && (
-                            <div className="pt-0.5 space-y-0.5">
-                              {methods.bank.map((bankItem) => (
-                                <div key={bankItem.id || bankItem.accountNumber} className="text-[11px]">
-                                  <p className="font-semibold text-[#0F172A]">
-                                    {bankItem.bankName} · {bankItem.accountHolder}
-                                  </p>
-                                  <p className="font-mono text-slate-600">
-                                    A/C {bankItem.accountNumber} · {bankItem.ifsc}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
-                        {user.status === 'active' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <ShieldCheck className="w-3 h-3 text-[#10B981]" />
-                            Active
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-50 text-red-700 border border-red-200">
-                            <ShieldBan className="w-3 h-3 text-red-600" />
-                            Blocked
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setDetailsUser(user)}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                          >
-                            Details
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => openBalanceModal(user)}
-                            className="min-h-[34px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                          >
-                            <Wallet className="w-3.5 h-3.5" />
-                            Edit Balance
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleToggleStatus(user)}
-                            className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                              user.status === 'active'
-                                ? 'bg-red-50 hover:bg-red-100 border border-red-200 text-red-700'
-                                : 'bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700'
-                            }`}
-                          >
-                            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                            {user.status === 'active' ? 'Block' : 'Unblock'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {filteredWithMethods.map(({ user, methods }) => (
+                  <AdminUserRow
+                    key={user.uid}
+                    user={user}
+                    methods={methods}
+                    busy={togglingUid === user.uid}
+                    onCopy={handleCopy}
+                    onOpenDetails={setDetailsUser}
+                    onOpenBalance={openBalanceModal}
+                    onToggleStatus={handleToggleStatus}
+                    onOpenQr={setQrModal}
+                  />
+                ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {hasMoreUsers && onLoadMoreUsers && (
+          <div className="p-3.5 border-t border-slate-200 bg-[#F8FAFC] flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreUsers}
+              disabled={loadingMoreUsers}
+              className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-2 cursor-pointer"
+            >
+              {loadingMoreUsers ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1E40AF]" />
+                  Loading older users...
+                </>
+              ) : (
+                'Load More Users'
+              )}
+            </button>
           </div>
         )}
       </div>
 
       {/* User UPI QR Modal */}
       {qrModal && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="min-w-0">
@@ -616,7 +701,7 @@ export function AdminUsers({
 
       {/* Edit User Wallet Balance Modal */}
       {balanceModalUser && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
@@ -725,7 +810,7 @@ export function AdminUsers({
 
       {/* Complete User Details Modal */}
       {detailsUser && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-3 sm:p-4">
           <div className="w-full max-w-2xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0 bg-[#F8FAFC]">
               <div className="min-w-0">
@@ -1117,4 +1202,4 @@ export function AdminUsers({
       )}
     </div>
   );
-}
+});

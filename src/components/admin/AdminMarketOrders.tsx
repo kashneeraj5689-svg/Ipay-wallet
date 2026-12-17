@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   PlusCircle,
   Loader2,
@@ -29,6 +29,7 @@ import {
   adminCancelMarketOrder,
   adminDeleteMarketOrder,
   createMarketOrder,
+  fetchMarketOrderProofMedia,
   seedDemoMarketOrders,
 } from '../../lib/database';
 import {
@@ -45,6 +46,9 @@ interface AdminMarketOrdersProps {
   bankAccounts?: Record<string, BankAccount>;
   paymentMethodsMap?: Record<string, UserPaymentMethods>;
   settings: AppSettings;
+  hasMoreMarketOrders?: boolean;
+  loadingMoreMarketOrders?: boolean;
+  onLoadMoreMarketOrders?: () => void;
   onUpdated: () => Promise<void>;
 }
 
@@ -128,18 +132,266 @@ function resolveSellerMethods(
   };
 }
 
-export function AdminMarketOrders({
+interface AdminMarketOrderRowProps {
+  item: MarketOrder;
+  sellerMethods: UserPaymentMethods;
+  isCancelling: boolean;
+  isDeleting: boolean;
+  isConfirmingDelete: boolean;
+  onCopy: (value: string, label: string) => void;
+  onInspect: (item: MarketOrder) => void;
+  onCancel: (item: MarketOrder) => void;
+  onStartDelete: (id: string) => void;
+  onConfirmDelete: (item: MarketOrder) => void;
+  onKeepDelete: () => void;
+}
+
+const AdminMarketOrderRow = memo(function AdminMarketOrderRow({
+  item,
+  sellerMethods,
+  isCancelling,
+  isDeleting,
+  isConfirmingDelete,
+  onCopy,
+  onInspect,
+  onCancel,
+  onStartDelete,
+  onConfirmDelete,
+  onKeepDelete,
+}: AdminMarketOrderRowProps) {
+  const canCancel =
+    item.status !== 'completed' &&
+    item.status !== 'cancelled' &&
+    item.status !== 'cancelled_by_admin';
+  const displayUpi = item.upiId || sellerMethods.upi[0]?.upiId || '';
+  const extraUpiCount = sellerMethods.upi.filter(
+    (u) => u.upiId.toLowerCase() !== displayUpi.toLowerCase()
+  ).length;
+
+  return (
+    <tr className="hover:bg-slate-50/70 align-top">
+      <td className="py-3 px-4 whitespace-nowrap">
+        <p className="font-mono text-xs font-semibold text-[#0F172A]">{item.id}</p>
+        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+          {formatDateTime(item.createdAt)}
+        </p>
+      </td>
+      <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(item.amount)}
+      </td>
+      <td className="py-3 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981] whitespace-nowrap">
+        +{formatINR(item.commissionAmount)} ({item.commissionRate}%)
+      </td>
+      <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(item.totalReturn)}
+      </td>
+      <td className="py-3 px-4 min-w-[230px]">
+        <div className="space-y-1 text-xs">
+          {displayUpi ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono font-semibold text-[#1E40AF]">{displayUpi}</span>
+              <button
+                type="button"
+                onClick={() => onCopy(displayUpi, 'UPI ID')}
+                className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                title={`Copy ${displayUpi}`}
+              >
+                <Copy className="w-2.5 h-2.5" />
+                Copy
+              </button>
+              {item.upiApp && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold uppercase">
+                  {item.upiApp}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+              No UPI Linked
+            </span>
+          )}
+
+          {item.sellerName ? (
+            <p className="text-[11px] font-medium text-[#0F172A]">
+              Seller: {item.sellerName}
+              {extraUpiCount > 0 && (
+                <span className="text-[#1E40AF] ml-1">(+{extraUpiCount} linked UPI)</span>
+              )}
+            </p>
+          ) : (
+            <p className="text-[11px] text-slate-400">Admin / Demo Order</p>
+          )}
+        </div>
+      </td>
+      <td className="py-3 px-4 text-xs whitespace-nowrap">
+        {item.claimedByName ? (
+          <div>
+            <p className="font-semibold text-[#0F172A]">{item.claimedByName}</p>
+            {item.utrNumber && (
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <span className="font-mono text-[11px] text-slate-500">UTR: {item.utrNumber}</span>
+                <button
+                  type="button"
+                  onClick={() => onCopy(item.utrNumber, 'UTR')}
+                  className="px-1 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="text-slate-400">Open in pool</span>
+        )}
+      </td>
+      <td className="py-3 px-4 text-right whitespace-nowrap">
+        {(item.status === 'active' || item.status === 'available') && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-[#1E40AF] border border-blue-200">
+            <Store className="w-3 h-3" />
+            Active
+          </span>
+        )}
+        {(item.status === 'locked' ||
+          item.status === 'pending_payment' ||
+          item.status === 'claimed') && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+            <Clock className="w-3 h-3 text-amber-600" />
+            Locked
+          </span>
+        )}
+        {item.status === 'payment_submitted' && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-[#1E40AF] border border-indigo-200">
+            <Clock className="w-3 h-3 text-[#1E40AF]" />
+            Payment Submitted
+          </span>
+        )}
+        {item.status === 'under_appeal' && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+            Under Appeal
+          </span>
+        )}
+        {item.status === 'completed' && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <CheckCircle2 className="w-3 h-3 text-[#10B981]" />
+            Completed
+          </span>
+        )}
+        {item.status === 'cancelled' && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+            Cancelled
+          </span>
+        )}
+        {item.status === 'cancelled_by_admin' && (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+            Cancelled by Admin
+          </span>
+        )}
+      </td>
+      <td className="py-3 px-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => onInspect(item)}
+            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            title="Inspect UPI, bank, and proof details"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Inspect
+          </button>
+
+          <button
+            type="button"
+            disabled={!canCancel || isCancelling || isDeleting}
+            onClick={() => onCancel(item)}
+            title={
+              canCancel
+                ? item.sellerUid
+                  ? 'Cancel order and refund held balance back to Seller'
+                  : 'Cancel demo/admin order and remove from pool'
+                : 'Only open, locked, paid, or appealed orders can be cancelled'
+            }
+            className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 disabled:cursor-not-allowed text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+          >
+            {isCancelling ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Cancelling...
+              </>
+            ) : (
+              <>
+                <XCircle className="w-3.5 h-3.5" />
+                Cancel Order (Refund Balance)
+              </>
+            )}
+          </button>
+
+          {isConfirmingDelete ? (
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => onConfirmDelete(item)}
+                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                {isDeleting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  'Confirm Delete'
+                )}
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={onKeepDelete}
+                className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Keep
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isCancelling || isDeleting}
+              onClick={() => onStartDelete(item.id)}
+              title="Permanently delete order record without modifying balances"
+              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Order (Demo Cleanup)
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+export const AdminMarketOrders = memo(function AdminMarketOrders({
   marketOrders = [],
   bankAccounts = {},
   paymentMethodsMap = {},
   settings,
+  hasMoreMarketOrders = false,
+  loadingMoreMarketOrders = false,
+  onLoadMoreMarketOrders,
   onUpdated,
 }: AdminMarketOrdersProps) {
   const { showToast } = useToast();
-  const safeMarketOrders = Array.isArray(marketOrders) ? marketOrders : [];
-  const safeBankAccounts = bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {};
-  const safePaymentMethods =
-    paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {};
+  const safeMarketOrders = useMemo(
+    () => (Array.isArray(marketOrders) ? marketOrders : []),
+    [marketOrders]
+  );
+  const safeBankAccounts = useMemo(
+    () => (bankAccounts && typeof bankAccounts === 'object' ? bankAccounts : {}),
+    [bankAccounts]
+  );
+  const safePaymentMethods = useMemo(
+    () => (paymentMethodsMap && typeof paymentMethodsMap === 'object' ? paymentMethodsMap : {}),
+    [paymentMethodsMap]
+  );
 
   const [amountStr, setAmountStr] = useState('10000');
   const [upiApp, setUpiApp] = useState('mobikwik');
@@ -153,6 +405,11 @@ export function AdminMarketOrders({
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [inspectItem, setInspectItem] = useState<MarketOrder | null>(null);
+  const [lazyInspectMedia, setLazyInspectMedia] = useState<{
+    proofUrl: string;
+    qrUrl: string;
+  }>({ proofUrl: '', qrUrl: '' });
+  const [loadingInspectMedia, setLoadingInspectMedia] = useState(false);
 
   useEffect(() => {
     if (useDefaultPayment) {
@@ -161,11 +418,55 @@ export function AdminMarketOrders({
     }
   }, [settings, useDefaultPayment]);
 
-  const handleCopy = async (value: string, label: string) => {
-    if (!value) return;
-    const ok = await copyText(value);
-    showToast(ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`, ok ? 'success' : 'error');
-  };
+  useEffect(() => {
+    setLazyInspectMedia({ proofUrl: '', qrUrl: '' });
+    if (!inspectItem) {
+      setLoadingInspectMedia(false);
+      return;
+    }
+    const inlineProof = isValidSafeImageUrl(inspectItem.proofImageBase64)
+      ? inspectItem.proofImageBase64
+      : isValidSafeImageUrl(inspectItem.paymentScreenshot)
+        ? inspectItem.paymentScreenshot
+        : '';
+    if (inlineProof) {
+      setLoadingInspectMedia(false);
+      return;
+    }
+    if (!inspectItem.hasProof && !inspectItem.claimedByName) {
+      setLoadingInspectMedia(false);
+      return;
+    }
+    let active = true;
+    setLoadingInspectMedia(true);
+    fetchMarketOrderProofMedia(inspectItem.id)
+      .then((media) => {
+        if (!active) return;
+        setLazyInspectMedia({
+          proofUrl: media.proofImageBase64 || media.paymentScreenshot || '',
+          qrUrl: media.qrUrl || '',
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingInspectMedia(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [inspectItem]);
+
+  const handleCopy = useCallback(
+    async (value: string, label: string) => {
+      if (!value) return;
+      const ok = await copyText(value);
+      showToast(
+        ok ? `Copied ${label}: ${value}` : `Could not copy ${label}`,
+        ok ? 'success' : 'error'
+      );
+    },
+    [showToast]
+  );
 
   const amount = Math.max(0, Number(amountStr) || 0);
   const commissionRate = Number(settings.commissionPercent || 4);
@@ -176,7 +477,7 @@ export function AdminMarketOrders({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const base64 = await compressImageToBase64(file, 600, 0.75);
+      const base64 = await compressImageToBase64(file, 800, 0.6);
       setUseDefaultPayment(false);
       setQrUrl(base64);
       showToast('Custom QR image attached', 'info');
@@ -221,66 +522,122 @@ export function AdminMarketOrders({
     }
   };
 
-  const handleCancelOrder = async (item: MarketOrder) => {
-    setBusyCancelId(item.id);
-    setConfirmDeleteId(null);
-    try {
-      const res = await adminCancelMarketOrder(item.id);
-      if (res.refundedAmount > 0) {
-        showToast(
-          `Order ${item.id} cancelled & ${formatINR(res.refundedAmount)} refunded to ${
-            res.refundedSellerName || 'Seller'
-          }.`,
-          'success'
-        );
-      } else {
-        showToast(`Order ${item.id} cancelled and removed from Market Pool.`, 'success');
-      }
-      await onUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to cancel market order.', 'error');
-    } finally {
-      setBusyCancelId(null);
-    }
-  };
-
-  const handleDeleteOrder = async (item: MarketOrder) => {
-    setBusyDeleteId(item.id);
-    try {
-      await adminDeleteMarketOrder(item.id);
+  const handleCancelOrder = useCallback(
+    async (item: MarketOrder) => {
+      setBusyCancelId(item.id);
       setConfirmDeleteId(null);
-      showToast(`Order ${item.id} deleted from Market Pool (balances unchanged).`, 'success');
-      await onUpdated();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to delete market order.', 'error');
-    } finally {
-      setBusyDeleteId(null);
-    }
-  };
+      try {
+        const res = await adminCancelMarketOrder(item.id);
+        if (res.refundedAmount > 0) {
+          showToast(
+            `Order ${item.id} cancelled & ${formatINR(res.refundedAmount)} refunded to ${
+              res.refundedSellerName || 'Seller'
+            }.`,
+            'success'
+          );
+        } else {
+          showToast(`Order ${item.id} cancelled and removed from Market Pool.`, 'success');
+        }
+        await onUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to cancel market order.', 'error');
+      } finally {
+        setBusyCancelId(null);
+      }
+    },
+    [onUpdated, showToast]
+  );
 
-  const filtered =
-    statusFilter === 'all'
-      ? safeMarketOrders
-      : statusFilter === 'active'
-        ? safeMarketOrders.filter((m) => m.status === 'active' || m.status === 'available')
-        : statusFilter === 'locked'
-          ? safeMarketOrders.filter(
-              (m) =>
-                m.status === 'locked' ||
-                m.status === 'pending_payment' ||
-                m.status === 'claimed'
-            )
-          : statusFilter === 'cancelled'
+  const handleDeleteOrder = useCallback(
+    async (item: MarketOrder) => {
+      setBusyDeleteId(item.id);
+      try {
+        await adminDeleteMarketOrder(item.id);
+        setConfirmDeleteId(null);
+        showToast(`Order ${item.id} deleted from Market Pool (balances unchanged).`, 'success');
+        await onUpdated();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to delete market order.', 'error');
+      } finally {
+        setBusyDeleteId(null);
+      }
+    },
+    [onUpdated, showToast]
+  );
+
+  const handleKeepDelete = useCallback(() => setConfirmDeleteId(null), []);
+
+  const counts = useMemo(() => {
+    let activeCount = 0;
+    let lockedCount = 0;
+    let paidCount = 0;
+    let appealCount = 0;
+    let completedCount = 0;
+    let cancelledCount = 0;
+    for (const m of safeMarketOrders) {
+      if (m.status === 'active' || m.status === 'available') activeCount += 1;
+      else if (m.status === 'locked' || m.status === 'pending_payment' || m.status === 'claimed')
+        lockedCount += 1;
+      else if (m.status === 'payment_submitted') paidCount += 1;
+      else if (m.status === 'under_appeal') appealCount += 1;
+      else if (m.status === 'completed') completedCount += 1;
+      else if (m.status === 'cancelled' || m.status === 'cancelled_by_admin') cancelledCount += 1;
+    }
+    return {
+      activeCount,
+      lockedCount,
+      paidCount,
+      appealCount,
+      completedCount,
+      cancelledCount,
+    };
+  }, [safeMarketOrders]);
+
+  const filteredWithMethods = useMemo(() => {
+    const items =
+      statusFilter === 'all'
+        ? safeMarketOrders
+        : statusFilter === 'active'
+          ? safeMarketOrders.filter((m) => m.status === 'active' || m.status === 'available')
+          : statusFilter === 'locked'
             ? safeMarketOrders.filter(
-                (m) => m.status === 'cancelled' || m.status === 'cancelled_by_admin'
+                (m) =>
+                  m.status === 'locked' ||
+                  m.status === 'pending_payment' ||
+                  m.status === 'claimed'
               )
-            : safeMarketOrders.filter((m) => m.status === statusFilter);
+            : statusFilter === 'cancelled'
+              ? safeMarketOrders.filter(
+                  (m) => m.status === 'cancelled' || m.status === 'cancelled_by_admin'
+                )
+              : safeMarketOrders.filter((m) => m.status === statusFilter);
+    return items.map((item) => ({
+      item,
+      sellerMethods: resolveSellerMethods(item.sellerUid, safePaymentMethods, safeBankAccounts),
+    }));
+  }, [safeMarketOrders, statusFilter, safePaymentMethods, safeBankAccounts]);
 
   const effectiveQr = useDefaultPayment ? settings?.adminQrUrl || '' : qrUrl || '';
 
-  const inspectSellerMethods = inspectItem
-    ? resolveSellerMethods(inspectItem.sellerUid, safePaymentMethods, safeBankAccounts)
-    : { upi: [], bank: [] };
+  const inspectSellerMethods = useMemo(
+    () =>
+      inspectItem
+        ? resolveSellerMethods(inspectItem.sellerUid, safePaymentMethods, safeBankAccounts)
+        : { upi: [], bank: [] },
+    [inspectItem, safePaymentMethods, safeBankAccounts]
+  );
+
+  const inspectProofUrl =
+    (inspectItem &&
+      (isValidSafeImageUrl(inspectItem.proofImageBase64)
+        ? inspectItem.proofImageBase64
+        : isValidSafeImageUrl(inspectItem.paymentScreenshot)
+          ? inspectItem.paymentScreenshot
+          : '')) ||
+    lazyInspectMedia.proofUrl;
+  const inspectQrUrl =
+    (inspectItem && isValidSafeImageUrl(inspectItem.qrUrl) ? inspectItem.qrUrl : '') ||
+    lazyInspectMedia.qrUrl;
 
   return (
     <div className="space-y-6">
@@ -537,29 +894,9 @@ export function AdminMarketOrders({
               All Market Orders (Live, Locked &amp; Past)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {
-                safeMarketOrders.filter((m) => m.status === 'active' || m.status === 'available')
-                  .length
-              }{' '}
-              active ·{' '}
-              {
-                safeMarketOrders.filter(
-                  (m) =>
-                    m.status === 'locked' ||
-                    m.status === 'pending_payment' ||
-                    m.status === 'claimed'
-                ).length
-              }{' '}
-              locked ·{' '}
-              {safeMarketOrders.filter((m) => m.status === 'payment_submitted').length} paid ·{' '}
-              {safeMarketOrders.filter((m) => m.status === 'under_appeal').length} under appeal ·{' '}
-              {safeMarketOrders.filter((m) => m.status === 'completed').length} completed ·{' '}
-              {
-                safeMarketOrders.filter(
-                  (m) => m.status === 'cancelled' || m.status === 'cancelled_by_admin'
-                ).length
-              }{' '}
-              cancelled
+              {counts.activeCount} active · {counts.lockedCount} locked · {counts.paidCount} paid ·{' '}
+              {counts.appealCount} under appeal · {counts.completedCount} completed ·{' '}
+              {counts.cancelledCount} cancelled
             </p>
           </div>
 
@@ -591,7 +928,7 @@ export function AdminMarketOrders({
           </div>
         </div>
 
-        {filtered.length === 0 ? (
+        {filteredWithMethods.length === 0 ? (
           <div className="px-5 py-12 text-center text-sm text-slate-500">
             No market orders in this state. Use the form above or Quick Seed 5 Demo Orders to
             populate the pool.
@@ -612,239 +949,51 @@ export function AdminMarketOrders({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filtered.map((item) => {
-                  const isCancelling = busyCancelId === item.id;
-                  const isDeleting = busyDeleteId === item.id;
-                  const isConfirmingDelete = confirmDeleteId === item.id;
-                  const canCancel =
-                    item.status !== 'completed' &&
-                    item.status !== 'cancelled' &&
-                    item.status !== 'cancelled_by_admin';
-                  const sellerMethods = resolveSellerMethods(
-                    item.sellerUid,
-                    safePaymentMethods,
-                    safeBankAccounts
-                  );
-                  const displayUpi = item.upiId || sellerMethods.upi[0]?.upiId || '';
-                  const extraUpiCount = sellerMethods.upi.filter(
-                    (u) => u.upiId.toLowerCase() !== displayUpi.toLowerCase()
-                  ).length;
-
-                  return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 align-top">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <p className="font-mono text-xs font-semibold text-[#0F172A]">{item.id}</p>
-                        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
-                          {formatDateTime(item.createdAt)}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                        {formatINR(item.amount)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981] whitespace-nowrap">
-                        +{formatINR(item.commissionAmount)} ({item.commissionRate}%)
-                      </td>
-                      <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
-                        {formatINR(item.totalReturn)}
-                      </td>
-                      <td className="py-3 px-4 min-w-[230px]">
-                        <div className="space-y-1 text-xs">
-                          {displayUpi ? (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-mono font-semibold text-[#1E40AF]">
-                                {displayUpi}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleCopy(displayUpi, 'UPI ID')}
-                                className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                title={`Copy ${displayUpi}`}
-                              >
-                                <Copy className="w-2.5 h-2.5" />
-                                Copy
-                              </button>
-                              {item.upiApp && (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold uppercase">
-                                  {item.upiApp}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
-                              No UPI Linked
-                            </span>
-                          )}
-
-                          {item.sellerName ? (
-                            <p className="text-[11px] font-medium text-[#0F172A]">
-                              Seller: {item.sellerName}
-                              {extraUpiCount > 0 && (
-                                <span className="text-[#1E40AF] ml-1">
-                                  (+{extraUpiCount} linked UPI)
-                                </span>
-                              )}
-                            </p>
-                          ) : (
-                            <p className="text-[11px] text-slate-400">Admin / Demo Order</p>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-xs whitespace-nowrap">
-                        {item.claimedByName ? (
-                          <div>
-                            <p className="font-semibold text-[#0F172A]">{item.claimedByName}</p>
-                            {item.utrNumber && (
-                              <div className="flex items-center gap-1.5 mt-0.5">
-                                <span className="font-mono text-[11px] text-slate-500">
-                                  UTR: {item.utrNumber}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopy(item.utrNumber, 'UTR')}
-                                  className="px-1 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-semibold inline-flex items-center gap-0.5 cursor-pointer"
-                                >
-                                  <Copy className="w-2.5 h-2.5" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Open in pool</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {(item.status === 'active' || item.status === 'available') && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-[#1E40AF] border border-blue-200">
-                            <Store className="w-3 h-3" />
-                            Active
-                          </span>
-                        )}
-                        {(item.status === 'locked' ||
-                          item.status === 'pending_payment' ||
-                          item.status === 'claimed') && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                            <Clock className="w-3 h-3 text-amber-600" />
-                            Locked
-                          </span>
-                        )}
-                        {item.status === 'payment_submitted' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-[#1E40AF] border border-indigo-200">
-                            <Clock className="w-3 h-3 text-[#1E40AF]" />
-                            Payment Submitted
-                          </span>
-                        )}
-                        {item.status === 'under_appeal' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                            Under Appeal
-                          </span>
-                        )}
-                        {item.status === 'completed' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3 text-[#10B981]" />
-                            Completed
-                          </span>
-                        )}
-                        {item.status === 'cancelled' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                            Cancelled
-                          </span>
-                        )}
-                        {item.status === 'cancelled_by_admin' && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
-                            Cancelled by Admin
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setInspectItem(item)}
-                            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            title="Inspect UPI, bank, and proof details"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            Inspect
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={!canCancel || isCancelling || isDeleting}
-                            onClick={() => handleCancelOrder(item)}
-                            title={
-                              canCancel
-                                ? item.sellerUid
-                                  ? 'Cancel order and refund held balance back to Seller'
-                                  : 'Cancel demo/admin order and remove from pool'
-                                : 'Only open, locked, paid, or appealed orders can be cancelled'
-                            }
-                            className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 disabled:cursor-not-allowed text-amber-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-                          >
-                            {isCancelling ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                Cancelling...
-                              </>
-                            ) : (
-                              <>
-                                <XCircle className="w-3.5 h-3.5" />
-                                Cancel Order (Refund Balance)
-                              </>
-                            )}
-                          </button>
-
-                          {isConfirmingDelete ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                onClick={() => handleDeleteOrder(item)}
-                                className="min-h-[34px] px-2.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                              >
-                                {isDeleting ? (
-                                  <>
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    Deleting...
-                                  </>
-                                ) : (
-                                  'Confirm Delete'
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                              >
-                                Keep
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isCancelling || isDeleting}
-                              onClick={() => setConfirmDeleteId(item.id)}
-                              title="Permanently delete order record without modifying balances"
-                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Delete Order (Demo Cleanup)
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {filteredWithMethods.map(({ item, sellerMethods }) => (
+                  <AdminMarketOrderRow
+                    key={item.id}
+                    item={item}
+                    sellerMethods={sellerMethods}
+                    isCancelling={busyCancelId === item.id}
+                    isDeleting={busyDeleteId === item.id}
+                    isConfirmingDelete={confirmDeleteId === item.id}
+                    onCopy={handleCopy}
+                    onInspect={setInspectItem}
+                    onCancel={handleCancelOrder}
+                    onStartDelete={setConfirmDeleteId}
+                    onConfirmDelete={handleDeleteOrder}
+                    onKeepDelete={handleKeepDelete}
+                  />
+                ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {hasMoreMarketOrders && onLoadMoreMarketOrders && (
+          <div className="p-3.5 border-t border-slate-200 bg-[#F8FAFC] flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreMarketOrders}
+              disabled={loadingMoreMarketOrders}
+              className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-2 cursor-pointer"
+            >
+              {loadingMoreMarketOrders ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1E40AF]" />
+                  Loading older market orders...
+                </>
+              ) : (
+                'Load More Market Orders'
+              )}
+            </button>
           </div>
         )}
       </div>
 
       {/* Market Order Inspection Modal */}
       {inspectItem && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-3 sm:p-4">
           <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#F8FAFC] shrink-0">
               <div>
@@ -919,10 +1068,10 @@ export function AdminMarketOrders({
                   </p>
                 )}
 
-                {inspectItem.qrUrl && isValidSafeImageUrl(inspectItem.qrUrl) && (
+                {isValidSafeImageUrl(inspectQrUrl) && (
                   <div className="flex items-center justify-center rounded-xl border border-blue-200 bg-white p-3">
                     <img
-                      src={inspectItem.qrUrl}
+                      src={inspectQrUrl}
                       alt={`Order QR for ${inspectItem.id}`}
                       className="max-h-48 w-auto object-contain"
                     />
@@ -1040,13 +1189,24 @@ export function AdminMarketOrders({
                       </button>
                     </div>
                   )}
-                  {(inspectItem.proofImageBase64 || inspectItem.paymentScreenshot) && (
+                  {(inspectItem.hasProof || isValidSafeImageUrl(inspectProofUrl) || loadingInspectMedia) && (
                     <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 mt-2">
-                      <img
-                        src={inspectItem.proofImageBase64 || inspectItem.paymentScreenshot}
-                        alt={`Buyer proof for ${inspectItem.id}`}
-                        className="max-h-56 w-auto object-contain"
-                      />
+                      {loadingInspectMedia ? (
+                        <div className="py-8 flex items-center gap-2 text-xs text-slate-500">
+                          <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
+                          Loading buyer payment screenshot...
+                        </div>
+                      ) : isValidSafeImageUrl(inspectProofUrl) ? (
+                        <img
+                          src={inspectProofUrl}
+                          alt={`Buyer proof for ${inspectItem.id}`}
+                          className="max-h-56 w-auto object-contain"
+                        />
+                      ) : (
+                        <span className="py-6 text-xs text-slate-400">
+                          No payment screenshot available.
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1067,4 +1227,4 @@ export function AdminMarketOrders({
       )}
     </div>
   );
-}
+});

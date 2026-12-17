@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
@@ -9,6 +9,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { fetchMarketOrderProofMedia, fetchOrderProofMedia } from '../lib/database';
 import { copyText, formatDateTime, formatINR, isValidSafeImageUrl } from '../lib/utils';
 import { useToast } from './Toast';
 
@@ -41,9 +42,42 @@ export function VerifyReleaseModal({
 }: VerifyReleaseModalProps) {
   const { showToast } = useToast();
   const [copiedUtr, setCopiedUtr] = useState(false);
+  const [lazyScreenshot, setLazyScreenshot] = useState('');
+  const [loadingScreenshot, setLoadingScreenshot] = useState(false);
 
+  useEffect(() => {
+    setLazyScreenshot('');
+    if (target.screenshotUrl) {
+      setLoadingScreenshot(false);
+      return;
+    }
+    let active = true;
+    setLoadingScreenshot(true);
+    fetchMarketOrderProofMedia(target.marketOrderId)
+      .then(async (media) => {
+        let url = media.paymentScreenshot || media.proofImageBase64 || '';
+        if (!url && target.orderId) {
+          const orderMedia = await fetchOrderProofMedia(target.orderId).catch(() => null);
+          url = orderMedia?.paymentScreenshot || orderMedia?.proofImageBase64 || '';
+        }
+        if (active && url) {
+          setLazyScreenshot(url);
+        }
+      })
+      .catch(() => {
+        // Ignore fetch errors cleanly
+      })
+      .finally(() => {
+        if (active) setLoadingScreenshot(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [target.marketOrderId, target.orderId, target.screenshotUrl]);
+
+  const resolvedScreenshot = target.screenshotUrl || lazyScreenshot;
   const utr = (target.utrNumber || '').trim();
-  const hasScreenshot = Boolean(target.screenshotUrl && isValidSafeImageUrl(target.screenshotUrl));
+  const hasScreenshot = Boolean(resolvedScreenshot && isValidSafeImageUrl(resolvedScreenshot));
 
   const handleCopyUtr = async () => {
     if (!utr) return;
@@ -156,7 +190,7 @@ export function VerifyReleaseModal({
                   type="button"
                   onClick={() =>
                     onPreviewImage(
-                      target.screenshotUrl!,
+                      resolvedScreenshot,
                       `Order ${target.orderId || target.marketOrderId} · UTR: ${utr || 'N/A'}`
                     )
                   }
@@ -173,19 +207,24 @@ export function VerifyReleaseModal({
                 type="button"
                 onClick={() =>
                   onPreviewImage?.(
-                    target.screenshotUrl!,
+                    resolvedScreenshot,
                     `Order ${target.orderId || target.marketOrderId} · UTR: ${utr || 'N/A'}`
                   )
                 }
                 className="w-full rounded-2xl glass-card p-2 hover:border-[#D4AF37]/45 transition-colors cursor-pointer block"
               >
                 <img
-                  src={target.screenshotUrl}
+                  src={resolvedScreenshot}
                   alt="Buyer payment proof screenshot"
                   referrerPolicy="no-referrer"
                   className="w-full max-h-60 object-contain rounded-xl bg-white"
                 />
               </button>
+            ) : loadingScreenshot ? (
+              <div className="rounded-2xl glass-inset px-4 py-6 flex items-center justify-center gap-2 text-xs text-slate-300">
+                <Loader2 className="w-4 h-4 animate-spin text-[#F3E5AB]" />
+                Loading payment screenshot...
+              </div>
             ) : (
               <div className="rounded-2xl glass-inset px-4 py-6 text-center text-xs text-slate-400">
                 No screenshot image attached for this submission.

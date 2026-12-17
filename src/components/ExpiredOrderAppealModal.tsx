@@ -51,7 +51,7 @@ export function ExpiredOrderAppealModal({
     setCompressingImg(true);
     setErrorMsg('');
     try {
-      const base64 = await compressImageToBase64(file, 900, 0.68);
+      const base64 = await compressImageToBase64(file, 800, 0.6);
       setProofBase64(base64);
       showToast('Payment screenshot attached', 'success');
     } catch (err) {

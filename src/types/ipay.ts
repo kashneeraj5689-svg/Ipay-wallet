@@ -127,6 +127,7 @@ export interface OrderRecord {
   payerUpiId?: string;
   proofImageBase64: string;
   paymentScreenshot?: string;
+  hasProof?: boolean;
   status: OrderStatus;
   createdAt: number;
   paymentSubmittedAt?: number;
@@ -191,6 +192,7 @@ export interface MarketOrder {
   payerUpiId?: string;
   proofImageBase64: string;
   paymentScreenshot?: string;
+  hasProof?: boolean;
   buyerOrderId?: string;
   appealId?: string;
   createdAt: number;
@@ -215,6 +217,8 @@ export interface AppealRecord {
   utrNumber: string;
   screenshotUrl: string;
   videoProofUrl: string;
+  hasProof?: boolean;
+  hasVideoProof?: boolean;
   reason: string;
   orderCreatedAt: number;
   paymentSubmittedAt: number;
@@ -282,6 +286,7 @@ export interface UsdtOrder {
   txid: string;
   normalizedTxid: string;
   screenshotUrl: string;
+  hasProof?: boolean;
   status: UsdtOrderStatus;
   rejectionReason?: string;
   createdAt: number;

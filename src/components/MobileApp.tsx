@@ -146,6 +146,19 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     filter: OrderFilterOption;
     nonce: number;
   } | null>(null);
+  const [extraOrders, setExtraOrders] = useState<OrderRecord[]>([]);
+  const [extraUsdtOrders, setExtraUsdtOrders] = useState<UsdtOrder[]>([]);
+  const [extraTransactions, setExtraTransactions] = useState<TransactionRecord[]>([]);
+  const [ordersLimit, setOrdersLimit] = useState(25);
+  const [usdtLimit, setUsdtLimit] = useState(25);
+  const [txLimit, setTxLimit] = useState(25);
+  const [hasMoreOrdersState, setHasMoreOrdersState] = useState<boolean | null>(null);
+  const [hasMoreUsdtState, setHasMoreUsdtState] = useState<boolean | null>(null);
+  const [hasMoreTxState, setHasMoreTxState] = useState<boolean | null>(null);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const [loadingMoreUsdtOrders, setLoadingMoreUsdtOrders] = useState(false);
+  const [loadingMoreTransactions, setLoadingMoreTransactions] = useState(false);
+
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
@@ -509,6 +522,15 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     setUsdtOrders([]);
     setTokenLogs([]);
     setTransactions([]);
+    setExtraOrders([]);
+    setExtraUsdtOrders([]);
+    setExtraTransactions([]);
+    setOrdersLimit(25);
+    setUsdtLimit(25);
+    setTxLimit(25);
+    setHasMoreOrdersState(null);
+    setHasMoreUsdtState(null);
+    setHasMoreTxState(null);
     setNotifications([]);
     setMarketOrders([]);
     setActiveClaim(null);
@@ -798,6 +820,112 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     [handleReleaseEscrow]
   );
 
+  const mergedOrders = useMemo(() => {
+    if (extraOrders.length === 0) return orders;
+    const map = new Map<string, OrderRecord>();
+    for (const o of extraOrders) map.set(o.orderId, o);
+    for (const o of orders) map.set(o.orderId, o);
+    return Array.from(map.values()).sort(
+      (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
+    );
+  }, [orders, extraOrders]);
+
+  const mergedUsdtOrders = useMemo(() => {
+    if (extraUsdtOrders.length === 0) return usdtOrders;
+    const map = new Map<string, UsdtOrder>();
+    for (const o of extraUsdtOrders) map.set(o.id, o);
+    for (const o of usdtOrders) map.set(o.id, o);
+    return Array.from(map.values()).sort(
+      (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
+    );
+  }, [usdtOrders, extraUsdtOrders]);
+
+  const mergedTransactions = useMemo(() => {
+    if (extraTransactions.length === 0) return transactions;
+    const map = new Map<string, TransactionRecord>();
+    for (const t of extraTransactions) map.set(t.id, t);
+    for (const t of transactions) map.set(t.id, t);
+    return Array.from(map.values()).sort(
+      (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
+    );
+  }, [transactions, extraTransactions]);
+
+  const mergedTokenLogs = useMemo(() => {
+    if (extraTransactions.length === 0) return tokenLogs;
+    const logs: TokenHistoryEntry[] = [];
+    for (const tx of mergedTransactions) {
+      if (
+        tx.type === 'welcome_bonus' ||
+        tx.type === 'usdt_credit' ||
+        tx.type === 'referral_commission' ||
+        tx.type === 'admin_credit' ||
+        tx.type === 'buy_credit'
+      ) {
+        logs.push({
+          id: tx.id,
+          uid: tx.uid,
+          title: tx.title,
+          amount: Math.abs(Number(tx.amount || 0)),
+          createdAt: Number(tx.createdAt || 0),
+          kind: tx.type === 'welcome_bonus' ? 'bonus' : tx.type,
+        });
+      }
+    }
+    return logs;
+  }, [extraTransactions.length, mergedTransactions, tokenLogs]);
+
+  const hasMoreOrders = hasMoreOrdersState ?? orders.length >= 25;
+  const hasMoreUsdtOrders = hasMoreUsdtState ?? usdtOrders.length >= 25;
+  const hasMoreTransactions = hasMoreTxState ?? transactions.length >= 25;
+
+  const handleLoadMoreOrders = useCallback(async () => {
+    if (!user?.uid || loadingMoreOrders) return;
+    setLoadingMoreOrders(true);
+    try {
+      const nextLimit = ordersLimit + 25;
+      const fetched = await getUserOrders(user.uid, nextLimit);
+      setExtraOrders(fetched);
+      setOrdersLimit(nextLimit);
+      setHasMoreOrdersState(fetched.length >= nextLimit);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load older orders.', 'error');
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  }, [user?.uid, loadingMoreOrders, ordersLimit, showToast]);
+
+  const handleLoadMoreUsdtOrders = useCallback(async () => {
+    if (!user?.uid || loadingMoreUsdtOrders) return;
+    setLoadingMoreUsdtOrders(true);
+    try {
+      const nextLimit = usdtLimit + 25;
+      const fetched = await getUserUsdtOrders(user.uid, nextLimit);
+      setExtraUsdtOrders(fetched);
+      setUsdtLimit(nextLimit);
+      setHasMoreUsdtState(fetched.length >= nextLimit);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load older USDT orders.', 'error');
+    } finally {
+      setLoadingMoreUsdtOrders(false);
+    }
+  }, [user?.uid, loadingMoreUsdtOrders, usdtLimit, showToast]);
+
+  const handleLoadMoreTransactions = useCallback(async () => {
+    if (!user?.uid || loadingMoreTransactions) return;
+    setLoadingMoreTransactions(true);
+    try {
+      const nextLimit = txLimit + 25;
+      const fetched = await getUserTransactions(user.uid, nextLimit);
+      setExtraTransactions(fetched);
+      setTxLimit(nextLimit);
+      setHasMoreTxState(fetched.length >= nextLimit);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to load older transactions.', 'error');
+    } finally {
+      setLoadingMoreTransactions(false);
+    }
+  }, [user?.uid, loadingMoreTransactions, txLimit, showToast]);
+
   const activeMarketOrderIds = useMemo(
     () => new Set(marketOrders.map((m) => m.id)),
     [marketOrders]
@@ -842,8 +970,8 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           {activeTab === 'home' && (
             <HomeTab
               user={user}
-              orders={orders}
-              transactions={transactions}
+              orders={mergedOrders}
+              transactions={mergedTransactions}
               notifications={notifications}
               activeClaim={activeClaim}
               sellerOrders={sellerOrders}
@@ -867,8 +995,8 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           {activeTab === 'deposit' && (
             <DepositTab
               user={user}
-              orders={orders}
-              usdtOrders={usdtOrders}
+              orders={mergedOrders}
+              usdtOrders={mergedUsdtOrders}
               marketOrders={marketOrders}
               activeClaim={activeClaim}
               buyerSubmittedOrders={buyerSubmittedOrders}
@@ -881,14 +1009,17 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               settings={settings}
               usdtConfig={usdtConfig}
               refreshing={refreshing}
+              hasMoreUsdtOrders={hasMoreUsdtOrders}
+              loadingMoreUsdtOrders={loadingMoreUsdtOrders}
               initialSubMode={depositSubModeReq}
               onRefresh={handleRefreshUser}
+              onLoadMoreUsdtOrders={handleLoadMoreUsdtOrders}
               onClaimMarketOrder={handleAcceptAndPay}
               onCancelOwnOrder={handleCancelDepositOwnOrder}
               onResumeActiveClaim={handleDepositResumeClaim}
               onViewPendingOrder={setSelectedOrder}
               onViewSubmittedOrder={(marketItem) => {
-                const matched = orders.find(
+                const matched = mergedOrders.find(
                   (o) => o.marketOrderId === marketItem.id || o.orderId === marketItem.buyerOrderId
                 );
                 if (matched) {
@@ -909,6 +1040,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                   payerUpiId: marketItem.payerUpiId,
                   proofImageBase64: marketItem.proofImageBase64,
                   paymentScreenshot: marketItem.paymentScreenshot,
+                  hasProof: marketItem.hasProof,
                   status: marketItem.status === 'under_appeal' ? 'under_appeal' : 'payment_submitted',
                   createdAt: marketItem.claimedAt || marketItem.createdAt,
                   paymentSubmittedAt: marketItem.paymentSubmittedAt,
@@ -965,18 +1097,27 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               user={user}
               bankAccount={bankAccount}
               paymentMethods={paymentMethods}
-              orders={orders}
-              usdtOrders={usdtOrders}
-              tokenLogs={tokenLogs}
-              transactions={transactions}
+              orders={mergedOrders}
+              usdtOrders={mergedUsdtOrders}
+              tokenLogs={mergedTokenLogs}
+              transactions={mergedTransactions}
               settings={settings}
               activeMarketOrderIds={activeMarketOrderIds}
               refreshing={refreshing}
               releasingOrderId={releasingOrderId}
               cancellingOrderId={cancellingOrderId}
+              hasMoreOrders={hasMoreOrders}
+              loadingMoreOrders={loadingMoreOrders}
+              hasMoreTransactions={hasMoreTransactions}
+              loadingMoreTransactions={loadingMoreTransactions}
+              hasMoreUsdtOrders={hasMoreUsdtOrders}
+              loadingMoreUsdtOrders={loadingMoreUsdtOrders}
               subViewRequest={meSubViewRequest}
               ordersFilterRequest={ordersFilterRequest}
               onRefresh={handleRefreshUser}
+              onLoadMoreOrders={handleLoadMoreOrders}
+              onLoadMoreTransactions={handleLoadMoreTransactions}
+              onLoadMoreUsdtOrders={handleLoadMoreUsdtOrders}
               onUserUpdated={handleUserPatched}
               onBankSaved={handleBankSaved}
               onPaymentMethodsUpdated={setPaymentMethods}
