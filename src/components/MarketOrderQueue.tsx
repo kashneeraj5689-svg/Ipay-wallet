@@ -42,7 +42,8 @@ interface MarketOrderQueueProps {
   onCancelOwnOrder: (order: MarketOrder) => void;
 }
 
-const ROTATE_DURATION_MS = 10_000;
+const ROTATE_DURATION_MS = 15_000;
+const STAGGER_STEP_MS = 2_000;
 const EXIT_ANIMATION_MS = 360;
 
 function buildStaggeredTimes(ids: string[]): Record<string, number> {
@@ -53,12 +54,8 @@ function buildStaggeredTimes(ids: string[]): Record<string, number> {
     return result;
   }
 
-  const minStart = ids.length <= 5 ? 3000 : 2000;
-  const span = ROTATE_DURATION_MS - minStart;
-  const step = span / (ids.length - 1);
-
   ids.forEach((id, index) => {
-    result[id] = Math.round(minStart + index * step);
+    result[id] = ROTATE_DURATION_MS + index * STAGGER_STEP_MS;
   });
   return result;
 }
@@ -388,10 +385,7 @@ export const MarketOrderQueue = memo(function MarketOrderQueue({
             if (remainingRef.current[id] !== undefined) {
               acc[id] = remainingRef.current[id];
             } else {
-              acc[id] =
-                nextIds.length > 1
-                  ? Math.max(2500, ROTATE_DURATION_MS - (nextIds.length - 1 - idx) * 1500)
-                  : ROTATE_DURATION_MS;
+              acc[id] = ROTATE_DURATION_MS + idx * STAGGER_STEP_MS;
             }
             return acc;
           }, {});
