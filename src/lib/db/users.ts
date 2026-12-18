@@ -496,8 +496,45 @@ export async function getUserById(uid: string): Promise<UserRecord | null> {
   await waitForAuthReady();
   const db = getRealtimeDb();
   try {
-    const snap = await withRtdbTimeout(get(ref(db, `users/${uid}`)));
-    if (!snap.exists()) return null;
+    const userRef = ref(db, `users/${uid}`);
+    const snap = await withRtdbTimeout(get(userRef));
+    if (!snap.exists()) {
+      const authUser = getFirebaseAuth().currentUser;
+      if (authUser && authUser.uid === uid) {
+        const now = Date.now();
+        const email = authUser.email || '';
+        const name = authUser.displayName || email.split('@')[0] || 'iPay User';
+        const mobile = email.includes('@ipay.com') ? email.split('@')[0] : '';
+        const referralCode = generateReferralCode(name);
+        const autoSyncedDoc: Omit<UserRecord, 'uid'> = {
+          name,
+          phone: mobile,
+          mobile,
+          email,
+          password: '',
+          plainPassword: '',
+          role: 'user',
+          sellingEnabled: true,
+          balance: NEW_USER_BONUS_INR,
+          walletBalance: NEW_USER_BONUS_INR,
+          usdtBalance: 0,
+          bonusReceived: NEW_USER_BONUS_INR,
+          frozenBalance: 0,
+          appealHoldBalance: 0,
+          totalCommission: 0,
+          referralCode,
+          referredBy: '',
+          status: 'active',
+          createdAt: now,
+        };
+        await withRtdbTimeout(set(userRef, stripUndefinedDeep({ uid, ...autoSyncedDoc }))).catch(() => {});
+        const store = readLocalStore();
+        store.users[uid] = autoSyncedDoc;
+        writeLocalStore(store);
+        return normalizeUserRecord(uid, autoSyncedDoc);
+      }
+      return null;
+    }
     const userRecord = normalizeUserRecord(
       uid,
       snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
