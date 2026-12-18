@@ -170,7 +170,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       currentSettings,
       currentUsdtConfig,
     ] = await Promise.all([
-      getAllUsersWithStats(DEFAULT_QUERY_LIMIT),
+      getAllUsersWithStats(),
       getAllOrders(DEFAULT_QUERY_LIMIT),
       getAllUsdtOrders(DEFAULT_QUERY_LIMIT),
       getAllMarketOrders(DEFAULT_QUERY_LIMIT),
@@ -242,8 +242,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             (err) => {
               if (!active) return;
               showToast(err.message, 'error');
-            },
-            DEFAULT_QUERY_LIMIT
+            }
           )
         );
 

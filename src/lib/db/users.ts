@@ -206,13 +206,12 @@ export function subscribeUserProfileRealtime(
 
 export function subscribeAllUsersRealtime(
   onUsers: (users: UserRecord[]) => void,
-  onError?: (err: Error) => void,
-  limitCount = DEFAULT_QUERY_LIMIT
+  onError?: (err: Error) => void
 ): () => void {
   const db = getRealtimeDb();
   let disposed = false;
 
-  const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount));
+  const q = query(ref(db, 'users'), orderByChild('createdAt'));
 
   const unsub = onValue(
     q,
@@ -674,13 +673,13 @@ export interface UsersLoadStats {
   firestoreError?: string;
 }
 
-export async function getAllUsersWithStats(limitCount = DEFAULT_QUERY_LIMIT): Promise<UsersLoadStats> {
+export async function getAllUsersWithStats(): Promise<UsersLoadStats> {
   await waitForAuthReady();
   const db = getRealtimeDb();
 
   let rtdbUsers: UserRecord[] = [];
   try {
-    const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount * 2));
+    const q = query(ref(db, 'users'), orderByChild('createdAt'));
     const snap = await withRtdbTimeout(get(q));
     rtdbUsers = snapshotEntries<
       Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -724,9 +723,7 @@ export async function getAllUsersWithStats(limitCount = DEFAULT_QUERY_LIMIT): Pr
     }
   }
 
-  const list = Array.from(userMap.values())
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, limitCount);
+  const list = Array.from(userMap.values()).sort((a, b) => b.createdAt - a.createdAt);
 
   const store = readLocalStore();
   for (const u of list) {
@@ -743,8 +740,8 @@ export async function getAllUsersWithStats(limitCount = DEFAULT_QUERY_LIMIT): Pr
   };
 }
 
-export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<UserRecord[]> {
-  const res = await getAllUsersWithStats(limitCount);
+export async function getAllUsers(): Promise<UserRecord[]> {
+  const res = await getAllUsersWithStats();
   return res.users;
 }
 
