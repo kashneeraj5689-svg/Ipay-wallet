@@ -15,6 +15,8 @@ import {
   signInWithEmailAndPassword,
   updateProfile,
 } from 'firebase/auth';
+import { getFirestore, collection, getDocs } from 'firebase/firestore';
+import { getFirebaseApp } from '../firebase';
 import {
   ADMIN_MOBILE,
   ADMIN_PASSWORD,
@@ -584,14 +586,57 @@ export async function getUserById(uid: string): Promise<UserRecord | null> {
 export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<UserRecord[]> {
   await waitForAuthReady();
   const db = getRealtimeDb();
+
+  const rtdbPromise = (async () => {
+    try {
+      const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount * 2));
+      const snap = await withRtdbTimeout(get(q));
+      return snapshotEntries<
+        Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      >(snap).map(({ id, data }) => normalizeUserRecord(id, data));
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        handleDatabaseError(err, OperationType.LIST, 'users');
+      }
+      return [];
+    }
+  })();
+
+  const firestorePromise = (async () => {
+    try {
+      const fsDb = getFirestore(getFirebaseApp());
+      const querySnapshot = await getDocs(collection(fsDb, 'users'));
+      const fsUsers: UserRecord[] = [];
+      querySnapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
+          phone?: unknown;
+          balance?: unknown;
+        };
+        const uid = docSnap.id;
+        fsUsers.push(normalizeUserRecord(uid, data));
+      });
+      return fsUsers;
+    } catch {
+      return [];
+    }
+  })();
+
   try {
-    const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount));
-    const snap = await withRtdbTimeout(get(q));
-    const list = snapshotEntries<
-      Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
-    >(snap)
-      .map(({ id, data }) => normalizeUserRecord(id, data))
-      .sort((a, b) => b.createdAt - a.createdAt);
+    const [rtdbUsers, firestoreUsers] = await Promise.all([rtdbPromise, firestorePromise]);
+
+    const userMap = new Map<string, UserRecord>();
+    for (const u of firestoreUsers) {
+      if (u.uid) userMap.set(u.uid, u);
+    }
+    for (const u of rtdbUsers) {
+      if (u.uid) {
+        userMap.set(u.uid, { ...(userMap.get(u.uid) || {}), ...u });
+      }
+    }
+
+    const list = Array.from(userMap.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limitCount);
 
     const store = readLocalStore();
     for (const u of list) {
@@ -601,9 +646,6 @@ export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<Use
     writeLocalStore(store);
     return list;
   } catch (err) {
-    if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'users');
-    }
     throw new Error(getReadableFirebaseError(err, 'Failed to fetch users from database.'));
   }
 }
