@@ -6,6 +6,7 @@ import {
   goOnline,
   type Database,
 } from 'firebase/database';
+import { getFirestore, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const DEFAULT_RTDB_URL =
@@ -86,6 +87,20 @@ export function getFirebaseAuth(): Auth {
     firebaseAuth = getAuth(getFirebaseApp());
   }
   return firebaseAuth;
+}
+
+let firestoreDb: Firestore | null = null;
+
+export function getFirestoreDb(): Firestore {
+  if (!firestoreDb) {
+    const app = getFirebaseApp();
+    const dbId =
+      (import.meta.env.VITE_FIRESTORE_DATABASE_ID as string | undefined)?.trim() ||
+      (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+      'ai-studio-ipay-06a144d8-709b-4b80-b68a-509bed72e793';
+    firestoreDb = getFirestore(app, dbId);
+  }
+  return firestoreDb;
 }
 
 export async function waitForAuthReady(): Promise<User | null> {

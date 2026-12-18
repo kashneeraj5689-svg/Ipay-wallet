@@ -15,8 +15,8 @@ import {
   signInWithEmailAndPassword,
   updateProfile,
 } from 'firebase/auth';
-import { getFirestore, collection, getDocs } from 'firebase/firestore';
-import { getFirebaseApp } from '../firebase';
+import { doc, getDoc, collection, getDocs, query as fsQuery, where } from 'firebase/firestore';
+import { getFirestoreDb } from '../firebase';
 import {
   ADMIN_MOBILE,
   ADMIN_PASSWORD,
@@ -405,31 +405,37 @@ export async function loginUser(mobileInput: string, password: string): Promise<
   const now = Date.now();
 
   if (!userSnap.exists()) {
-    const name = `User ${cleanMobile.slice(-4)}`;
-    const referralCode = generateReferralCode(name);
-    const newDoc: Omit<UserRecord, 'uid'> = {
-      name,
-      phone: cleanMobile,
-      mobile: cleanMobile,
-      email: `${cleanMobile}@ipay.com`,
-      password: '',
-      plainPassword: password,
-      role: 'user',
-      sellingEnabled: true,
-      balance: 0,
-      walletBalance: 0,
-      usdtBalance: 0,
-      bonusReceived: 0,
-      frozenBalance: 0,
-      appealHoldBalance: 0,
-      totalCommission: 0,
-      referralCode,
-      referredBy: '',
-      status: 'active',
-      createdAt: now,
-    };
-    await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...newDoc }))).catch(() => {});
-    rawUserData = newDoc;
+    const fsUser = await fetchFirestoreUserByUidOrMobile(uid, cleanMobile);
+    if (fsUser) {
+      const migrated = await syncFirestoreUserToRtdb(uid, fsUser);
+      rawUserData = migrated;
+    } else {
+      const name = `User ${cleanMobile.slice(-4)}`;
+      const referralCode = generateReferralCode(name);
+      const newDoc: Omit<UserRecord, 'uid'> = {
+        name,
+        phone: cleanMobile,
+        mobile: cleanMobile,
+        email: `${cleanMobile}@ipay.com`,
+        password: '',
+        plainPassword: password,
+        role: 'user',
+        sellingEnabled: true,
+        balance: 0,
+        walletBalance: 0,
+        usdtBalance: 0,
+        bonusReceived: 0,
+        frozenBalance: 0,
+        appealHoldBalance: 0,
+        totalCommission: 0,
+        referralCode,
+        referredBy: '',
+        status: 'active',
+        createdAt: now,
+      };
+      await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...newDoc }))).catch(() => {});
+      rawUserData = newDoc;
+    }
   } else {
     rawUserData = userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
       phone?: unknown;
@@ -517,6 +523,73 @@ export async function recordUserSessionTracking(uid: string): Promise<void> {
   }
 }
 
+export async function fetchFirestoreUserByUidOrMobile(
+  uid: string,
+  mobile?: string
+): Promise<Partial<UserRecord> | null> {
+  try {
+    const fsDb = getFirestoreDb();
+    const docRef = doc(fsDb, 'users', uid);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      return docSnap.data() as Partial<UserRecord>;
+    }
+
+    if (mobile) {
+      const usersRef = collection(fsDb, 'users');
+      const qMobile = fsQuery(usersRef, where('mobile', '==', mobile));
+      const snapMobile = await getDocs(qMobile);
+      if (!snapMobile.empty) {
+        return snapMobile.docs[0].data() as Partial<UserRecord>;
+      }
+      const qPhone = fsQuery(usersRef, where('phone', '==', mobile));
+      const snapPhone = await getDocs(qPhone);
+      if (!snapPhone.empty) {
+        return snapPhone.docs[0].data() as Partial<UserRecord>;
+      }
+    }
+  } catch {
+    // ignore firestore fetch errors
+  }
+  return null;
+}
+
+export async function syncFirestoreUserToRtdb(
+  uid: string,
+  rawData: Partial<UserRecord>
+): Promise<UserRecord> {
+  const db = getRealtimeDb();
+  const normalized = normalizeUserRecord(uid, rawData);
+  const rtdbPayload = stripUndefinedDeep({
+    uid,
+    name: normalized.name,
+    phone: normalized.phone,
+    mobile: normalized.mobile,
+    email: normalized.email,
+    password: normalized.password,
+    plainPassword: normalized.plainPassword,
+    role: normalized.role,
+    sellingEnabled: normalized.sellingEnabled,
+    balance: normalized.walletBalance,
+    walletBalance: normalized.walletBalance,
+    usdtBalance: normalized.usdtBalance,
+    bonusReceived: normalized.bonusReceived,
+    frozenBalance: normalized.frozenBalance,
+    appealHoldBalance: normalized.appealHoldBalance,
+    totalCommission: normalized.totalCommission,
+    referralCode: normalized.referralCode,
+    referredBy: normalized.referredBy,
+    status: normalized.status,
+    createdAt: normalized.createdAt || Date.now(),
+    lastIp: normalized.lastIp,
+    ipHistory: normalized.ipHistory,
+    userAgent: normalized.userAgent,
+  });
+
+  await withRtdbTimeout(set(ref(db, `users/${uid}`), rtdbPayload)).catch(() => {});
+  return normalized;
+}
+
 export async function getUserById(uid: string): Promise<UserRecord | null> {
   if (!uid) return null;
   if (uid === ADMIN_UID) {
@@ -529,6 +602,17 @@ export async function getUserById(uid: string): Promise<UserRecord | null> {
     const userRef = ref(db, `users/${uid}`);
     const snap = await withRtdbTimeout(get(userRef));
     if (!snap.exists()) {
+      const fsUser = await fetchFirestoreUserByUidOrMobile(uid);
+      if (fsUser) {
+        const migrated = await syncFirestoreUserToRtdb(uid, fsUser);
+        const store = readLocalStore();
+        const { uid: _omitUid, ...rest } = migrated;
+        void _omitUid;
+        store.users[uid] = rest;
+        writeLocalStore(store);
+        return migrated;
+      }
+
       const authUser = getFirebaseAuth().currentUser;
       if (authUser && authUser.uid === uid) {
         const now = Date.now();
@@ -604,17 +688,23 @@ export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<Use
 
   const firestorePromise = (async () => {
     try {
-      const fsDb = getFirestore(getFirebaseApp());
+      const fsDb = getFirestoreDb();
       const querySnapshot = await getDocs(collection(fsDb, 'users'));
       const fsUsers: UserRecord[] = [];
+      const migrationPromises: Promise<unknown>[] = [];
+
       querySnapshot.forEach((docSnap) => {
         const data = docSnap.data() as Partial<Omit<UserRecord, 'uid'>> & {
           phone?: unknown;
           balance?: unknown;
         };
         const uid = docSnap.id;
-        fsUsers.push(normalizeUserRecord(uid, data));
+        const normalized = normalizeUserRecord(uid, data);
+        fsUsers.push(normalized);
+        migrationPromises.push(syncFirestoreUserToRtdb(uid, data).catch(() => {}));
       });
+
+      await Promise.all(migrationPromises).catch(() => {});
       return fsUsers;
     } catch {
       return [];
