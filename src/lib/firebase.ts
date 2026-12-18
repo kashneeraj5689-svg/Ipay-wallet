@@ -94,11 +94,7 @@ let firestoreDb: Firestore | null = null;
 export function getFirestoreDb(): Firestore {
   if (!firestoreDb) {
     const app = getFirebaseApp();
-    const dbId =
-      (import.meta.env.VITE_FIRESTORE_DATABASE_ID as string | undefined)?.trim() ||
-      (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
-      'ai-studio-ipay-06a144d8-709b-4b80-b68a-509bed72e793';
-    firestoreDb = getFirestore(app, dbId);
+    firestoreDb = getFirestore(app, 'ai-studio-ipay-06a144d8-709b-4b80-b68a-509bed72e793');
   }
   return firestoreDb;
 }

@@ -41,6 +41,7 @@ export {
   captureClientIp,
   ensureAdminFirebaseAuth,
   getAllUsers,
+  getAllUsersWithStats,
   getUserById,
   loadMoreAdminUsers,
   loginUser,

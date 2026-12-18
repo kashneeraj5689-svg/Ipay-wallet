@@ -37,6 +37,7 @@ import {
   getAllPaymentMethods,
   getAllUsdtOrders,
   getAllUsers,
+  getAllUsersWithStats,
   getSettings,
   getUsdtDepositConfig,
   loadMoreAdminAppeals,
@@ -110,6 +111,11 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const [paymentMethodsMap, setPaymentMethodsMap] = useState<Record<string, UserPaymentMethods>>({});
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [usdtConfig, setUsdtConfig] = useState<UsdtDepositConfig>(DEFAULT_USDT_DEPOSIT_CONFIG);
+  const [userLoadStats, setUserLoadStats] = useState<{
+    firestoreCount: number;
+    rtdbCount: number;
+    firestoreError?: string;
+  } | null>(null);
 
   const actorRole: UserRole = 'admin';
 
@@ -154,7 +160,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const fetchAllAdminCollections = useCallback(async () => {
     await ensureAdminFirebaseAuth();
     const [
-      allUsers,
+      userStatsRes,
       allOrders,
       allUsdtOrders,
       allMarketOrders,
@@ -164,7 +170,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       currentSettings,
       currentUsdtConfig,
     ] = await Promise.all([
-      getAllUsers(DEFAULT_QUERY_LIMIT),
+      getAllUsersWithStats(DEFAULT_QUERY_LIMIT),
       getAllOrders(DEFAULT_QUERY_LIMIT),
       getAllUsdtOrders(DEFAULT_QUERY_LIMIT),
       getAllMarketOrders(DEFAULT_QUERY_LIMIT),
@@ -175,7 +181,12 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       getUsdtDepositConfig(),
     ]);
 
-    setUsers(Array.isArray(allUsers) ? allUsers : []);
+    setUsers(Array.isArray(userStatsRes.users) ? userStatsRes.users : []);
+    setUserLoadStats({
+      firestoreCount: userStatsRes.firestoreCount,
+      rtdbCount: userStatsRes.rtdbCount,
+      firestoreError: userStatsRes.firestoreError,
+    });
     setOrders(Array.isArray(allOrders) ? allOrders : []);
     setUsdtOrders(Array.isArray(allUsdtOrders) ? allUsdtOrders : []);
     setMarketOrders(Array.isArray(allMarketOrders) ? allMarketOrders : []);
@@ -543,6 +554,15 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
 
           {/* Tab Body */}
           <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
+            {userLoadStats && (
+              <div className="mb-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 text-xs sm:text-sm font-medium flex items-center justify-between gap-3 shadow-sm">
+                <span>
+                  {userLoadStats.firestoreError
+                    ? userLoadStats.firestoreError
+                    : `Loaded ${userLoadStats.firestoreCount} users from Firestore & ${userLoadStats.rtdbCount} from RTDB`}
+                </span>
+              </div>
+            )}
           {loading && mergedUsers.length === 0 && mergedOrders.length === 0 ? (
             <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
               <Loader2 className="w-7 h-7 animate-spin text-[#1E40AF]" />
