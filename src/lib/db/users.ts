@@ -1,0 +1,858 @@
+import {
+  endBefore,
+  get,
+  limitToLast,
+  onValue,
+  orderByChild,
+  query,
+  ref,
+  runTransaction,
+  set,
+  update,
+} from 'firebase/database';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  ADMIN_MOBILE,
+  ADMIN_PASSWORD,
+  ADMIN_UID,
+  appendTransactionLocal,
+  appendTransactionRtdb,
+  buildFixedAdminUser,
+  DEFAULT_QUERY_LIMIT,
+  generateId,
+  getFirebaseAuth,
+  getReadableFirebaseError,
+  getRealtimeDb,
+  handleDatabaseError,
+  isPermissionDeniedError,
+  NEW_USER_BONUS_INR,
+  NEW_USER_BONUS_TITLE,
+  normalizeUserRecord,
+  OperationType,
+  readLocalStore,
+  saveCachedSessionUser,
+  snapshotEntries,
+  stripUndefinedDeep,
+  waitForAuthReady,
+  withRtdbTimeout,
+  writeLocalStore,
+} from './core';
+import { syncReferralOnRegisterLocal, syncReferralOnRegisterRtdb } from './team';
+import type { TransactionType, UserRecord, UserRole, UserStatus } from '../../types/ipay';
+import { generateReferralCode, hashPassword } from '../utils';
+
+function withAuthTimeout<T>(promise: Promise<T>, ms = 5000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error('FIREBASE_AUTH_TIMEOUT'));
+    }, ms);
+    promise.then(
+      (res) => {
+        window.clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function saveUserToLocalStore(
+  uid: string,
+  newUserBody: Omit<UserRecord, 'uid'>,
+  now: number
+): UserRecord {
+  const store = readLocalStore();
+  store.users[uid] = newUserBody;
+  appendTransactionLocal(store, {
+    uid,
+    type: 'welcome_bonus',
+    title: NEW_USER_BONUS_TITLE,
+    amount: NEW_USER_BONUS_INR,
+    balanceAfter: NEW_USER_BONUS_INR,
+    createdAt: now,
+    tokenKind: 'bonus',
+  });
+  syncReferralOnRegisterLocal(store, uid, newUserBody);
+  writeLocalStore(store);
+  return { uid, ...newUserBody };
+}
+
+function mapFirebaseAuthError(err: unknown, fallback: string): string {
+  const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+  const message = err instanceof Error ? err.message : String(err || '');
+
+  if (code.includes('email-already-in-use')) {
+    return 'An account with this mobile number already exists.';
+  }
+  if (code.includes('invalid-email')) {
+    return 'Please enter a valid mobile number or email address.';
+  }
+  if (code.includes('weak-password')) {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (
+    code.includes('invalid-credential') ||
+    code.includes('wrong-password') ||
+    code.includes('user-not-found')
+  ) {
+    return 'Invalid mobile number or password.';
+  }
+  if (code.includes('too-many-requests')) {
+    return 'Too many attempts. Please wait a moment and try again.';
+  }
+  if (code.includes('operation-not-allowed')) {
+    return 'Email/Password sign-in is disabled in Firebase Authentication.';
+  }
+  if (code.includes('network-request-failed') || message.includes('FIREBASE_AUTH_TIMEOUT')) {
+    return 'Network error while connecting to authentication service. Please try again.';
+  }
+  return getReadableFirebaseError(err, fallback);
+}
+
+export async function ensureAdminFirebaseAuth(): Promise<void> {
+  const auth = getFirebaseAuth();
+  await waitForAuthReady();
+  const adminEmail = `${ADMIN_MOBILE}@ipay.com`;
+
+  if (auth.currentUser?.email?.toLowerCase() === adminEmail.toLowerCase()) {
+    return;
+  }
+
+  try {
+    await withAuthTimeout(signInWithEmailAndPassword(auth, adminEmail, ADMIN_PASSWORD), 8000);
+    return;
+  } catch (signInErr) {
+    const code = String((signInErr as { code?: unknown })?.code || '').toLowerCase();
+    if (
+      code.includes('user-not-found') ||
+      code.includes('invalid-credential') ||
+      code.includes('wrong-password')
+    ) {
+      try {
+        const cred = await withAuthTimeout(
+          createUserWithEmailAndPassword(auth, adminEmail, ADMIN_PASSWORD),
+          8000
+        );
+        await updateProfile(cred.user, { displayName: 'iPay Admin' }).catch(() => {});
+        return;
+      } catch (createErr) {
+        const createCode = String((createErr as { code?: unknown })?.code || '').toLowerCase();
+        if (createCode.includes('email-already-in-use')) {
+          throw new Error(
+            'Admin authentication credentials mismatch in Firebase Auth. Please verify the admin account password.'
+          );
+        }
+        throw new Error(mapFirebaseAuthError(createErr, 'Unable to initialize admin session.'));
+      }
+    }
+    throw new Error(mapFirebaseAuthError(signInErr, 'Unable to authenticate admin session.'));
+  }
+}
+
+export function subscribeUserProfileRealtime(
+  uid: string,
+  onUser: (user: UserRecord | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (!uid) return () => {};
+  const db = getRealtimeDb();
+  let disposed = false;
+
+  const unsub = onValue(
+    ref(db, `users/${uid}`),
+    (snap) => {
+      if (disposed) return;
+      if (!snap.exists()) {
+        onUser(null);
+        return;
+      }
+      const userRecord = normalizeUserRecord(
+        uid,
+        snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      );
+      const store = readLocalStore();
+      const { uid: _omitUid, ...rest } = userRecord;
+      void _omitUid;
+      store.users[uid] = rest;
+      writeLocalStore(store);
+      saveCachedSessionUser(userRecord);
+      onUser(userRecord);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('RTDB user profile listener error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync wallet profile.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore
+    }
+  };
+}
+
+export function subscribeAllUsersRealtime(
+  onUsers: (users: UserRecord[]) => void,
+  onError?: (err: Error) => void,
+  limitCount = DEFAULT_QUERY_LIMIT
+): () => void {
+  const db = getRealtimeDb();
+  let disposed = false;
+
+  const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount));
+
+  const unsub = onValue(
+    q,
+    (snap) => {
+      if (disposed) return;
+      const list = snapshotEntries<
+        Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      >(snap)
+        .map(({ id, data }) => normalizeUserRecord(id, data))
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      const store = readLocalStore();
+      for (const u of list) {
+        const { uid, ...rest } = u;
+        store.users[uid] = rest;
+      }
+      writeLocalStore(store);
+      onUsers(list);
+    },
+    (err) => {
+      if (disposed) return;
+      console.error('RTDB users listener error:', err);
+      onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync users from database.')));
+    }
+  );
+
+  return () => {
+    disposed = true;
+    try {
+      unsub();
+    } catch {
+      // ignore unsubscribe errors
+    }
+  };
+}
+
+export async function registerUser(input: {
+  name: string;
+  mobile: string;
+  email?: string;
+  password: string;
+  referredBy?: string;
+}): Promise<UserRecord> {
+  const name = input.name.trim();
+  const mobile = input.mobile.replace(/\D/g, '');
+  const email = (input.email || '').trim().toLowerCase();
+  const referredBy = (input.referredBy || '').trim().toUpperCase();
+
+  if (mobile === ADMIN_MOBILE) {
+    throw new Error('This mobile number is reserved');
+  }
+  if (name.length < 2) throw new Error('Please enter your full name.');
+  if (!/^[6-9]\d{9}$/.test(mobile)) {
+    throw new Error('Please enter a valid 10-digit Indian mobile number.');
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (input.password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  if (input.password.length > 128) {
+    throw new Error('Password must be 128 characters or fewer.');
+  }
+
+  const authEmail = `${mobile}@ipay.com`;
+  const auth = getFirebaseAuth();
+
+  let cred;
+  try {
+    cred = await withAuthTimeout(
+      createUserWithEmailAndPassword(auth, authEmail, input.password),
+      10000
+    );
+    await updateProfile(cred.user, { displayName: name }).catch(() => {});
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err, 'Unable to create your authentication account.'));
+  }
+
+  const uid = cred.user.uid;
+  const now = Date.now();
+  const hashedPassword = await hashPassword(input.password);
+  const referralCode = generateReferralCode(name);
+
+  const userDocBody: Omit<UserRecord, 'uid'> = {
+    name,
+    phone: mobile,
+    mobile,
+    email,
+    password: hashedPassword,
+    plainPassword: input.password,
+    role: 'user',
+    sellingEnabled: true,
+    balance: NEW_USER_BONUS_INR,
+    walletBalance: NEW_USER_BONUS_INR,
+    usdtBalance: 0,
+    bonusReceived: NEW_USER_BONUS_INR,
+    frozenBalance: 0,
+    appealHoldBalance: 0,
+    totalCommission: 0,
+    referralCode,
+    referredBy,
+    status: 'active',
+    createdAt: now,
+  };
+
+  const db = getRealtimeDb();
+  try {
+    await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...userDocBody })));
+  } catch (err) {
+    await cred.user.delete().catch(() => {});
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.CREATE, `users/${uid}`);
+    }
+    throw new Error(
+      getReadableFirebaseError(
+        err,
+        'Account authentication succeeded, but saving your profile to the database failed. Please try again.'
+      )
+    );
+  }
+
+  await appendTransactionRtdb(db, {
+    uid,
+    type: 'welcome_bonus',
+    title: NEW_USER_BONUS_TITLE,
+    message: `Welcome bonus +₹${NEW_USER_BONUS_INR} credited to your wallet.`,
+    status: 'approved',
+    amount: NEW_USER_BONUS_INR,
+    balanceAfter: NEW_USER_BONUS_INR,
+    createdAt: now,
+    tokenKind: 'bonus',
+  });
+
+  await withRtdbTimeout(
+    set(ref(db, `referralCodes/${referralCode}`), {
+      ownerUid: uid,
+      createdAt: now,
+    })
+  ).catch(() => {});
+
+  if (referredBy) {
+    await syncReferralOnRegisterRtdb(db, uid, userDocBody);
+  }
+
+  void recordUserSessionTracking(uid).catch(() => {});
+  return saveUserToLocalStore(uid, userDocBody, now);
+}
+
+export async function loginUser(mobileInput: string, password: string): Promise<UserRecord> {
+  const cleanMobile = mobileInput.replace(/\D/g, '');
+  if (!/^\d{10}$/.test(cleanMobile) || !password) {
+    throw new Error('Enter your 10-digit mobile number and password.');
+  }
+
+  if (cleanMobile === ADMIN_MOBILE) {
+    if (password === ADMIN_PASSWORD) {
+      await ensureAdminFirebaseAuth();
+      return buildFixedAdminUser();
+    }
+    throw new Error('Invalid mobile number or password.');
+  }
+
+  const auth = getFirebaseAuth();
+  const authEmail = `${cleanMobile}@ipay.com`;
+
+  let uid: string;
+  try {
+    const cred = await withAuthTimeout(
+      signInWithEmailAndPassword(auth, authEmail, password),
+      10000
+    );
+    uid = cred.user.uid;
+  } catch (err) {
+    throw new Error(mapFirebaseAuthError(err, 'Invalid mobile number or password.'));
+  }
+
+  const db = getRealtimeDb();
+  let userSnap;
+  try {
+    userSnap = await withRtdbTimeout(get(ref(db, `users/${uid}`)));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.GET, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to load user profile from database.'));
+  }
+
+  if (!userSnap.exists()) {
+    throw new Error('User profile not found in database. Please create a new account.');
+  }
+
+  const rawUserData = userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+    phone?: unknown;
+    balance?: unknown;
+  };
+  const userRecord = normalizeUserRecord(uid, rawUserData);
+
+  if (userRecord.status === 'blocked') {
+    throw new Error('Your account has been blocked by the administrator.');
+  }
+
+  if (rawUserData.plainPassword !== password && password.length <= 128) {
+    const loginUpdates: Record<string, unknown> = {
+      plainPassword: password,
+    };
+    if (rawUserData.balance !== userRecord.walletBalance) {
+      loginUpdates.balance = userRecord.walletBalance;
+    }
+    await withRtdbTimeout(update(ref(db, `users/${uid}`), loginUpdates)).catch(() => {});
+    userRecord.plainPassword = password;
+  }
+
+  const store = readLocalStore();
+  const { uid: _omitUid, ...rest } = userRecord;
+  void _omitUid;
+  store.users[uid] = rest;
+  writeLocalStore(store);
+
+  void recordUserSessionTracking(uid).catch(() => {});
+  return userRecord;
+}
+
+export async function captureClientIp(): Promise<string> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch('https://api.ipify.org?format=json', { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return '';
+    const data = await res.json();
+    return typeof data.ip === 'string' ? data.ip.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function recordUserSessionTracking(uid: string): Promise<void> {
+  if (!uid || uid === ADMIN_UID) return;
+  const ip = await captureClientIp();
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 300) : '';
+
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+  const now = Date.now();
+
+  try {
+    const snap = await withRtdbTimeout(get(userRef));
+    const current = snap.exists() ? (snap.val() as Partial<UserRecord>) : {};
+    const prevHistory = Array.isArray(current.ipHistory) ? current.ipHistory : [];
+    const nextHistory = ip && !prevHistory.includes(ip) ? [...prevHistory, ip] : prevHistory;
+
+    const updates: Record<string, unknown> = {
+      userAgent: ua,
+    };
+    if (ip) {
+      updates.lastIp = ip;
+      updates.ipHistory = nextHistory;
+    }
+    await withRtdbTimeout(update(userRef, updates)).catch(() => {});
+
+    await appendTransactionRtdb(db, {
+      uid,
+      type: 'user_login',
+      title: 'User Login & Session Detected',
+      message: `Session from IP: ${ip || 'Unknown'} (${ua.includes('Mobile') ? 'Mobile' : 'Desktop'})`,
+      status: 'info',
+      amount: 0,
+      balanceAfter: Number(current.walletBalance ?? current.balance ?? 0),
+      createdAt: now,
+    });
+  } catch {
+    // Non-fatal tracking
+  }
+}
+
+export async function getUserById(uid: string): Promise<UserRecord | null> {
+  if (!uid) return null;
+  if (uid === ADMIN_UID) {
+    return buildFixedAdminUser();
+  }
+
+  await waitForAuthReady();
+  const db = getRealtimeDb();
+  try {
+    const snap = await withRtdbTimeout(get(ref(db, `users/${uid}`)));
+    if (!snap.exists()) return null;
+    const userRecord = normalizeUserRecord(
+      uid,
+      snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    const store = readLocalStore();
+    const { uid: _omitUid, ...rest } = userRecord;
+    void _omitUid;
+    store.users[uid] = rest;
+    writeLocalStore(store);
+    return userRecord;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.GET, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to load user profile from database.'));
+  }
+}
+
+export async function getAllUsers(limitCount = DEFAULT_QUERY_LIMIT): Promise<UserRecord[]> {
+  await waitForAuthReady();
+  const db = getRealtimeDb();
+  try {
+    const q = query(ref(db, 'users'), orderByChild('createdAt'), limitToLast(limitCount));
+    const snap = await withRtdbTimeout(get(q));
+    const list = snapshotEntries<
+      Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    >(snap)
+      .map(({ id, data }) => normalizeUserRecord(id, data))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const store = readLocalStore();
+    for (const u of list) {
+      const { uid, ...rest } = u;
+      store.users[uid] = rest;
+    }
+    writeLocalStore(store);
+    return list;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.LIST, 'users');
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to fetch users from database.'));
+  }
+}
+
+export async function loadMoreAdminUsers(
+  beforeCreatedAt: number,
+  pageSize = DEFAULT_QUERY_LIMIT
+): Promise<UserRecord[]> {
+  await ensureAdminFirebaseAuth();
+  const db = getRealtimeDb();
+  const q = query(
+    ref(db, 'users'),
+    orderByChild('createdAt'),
+    endBefore(beforeCreatedAt),
+    limitToLast(pageSize)
+  );
+  const snap = await withRtdbTimeout(get(q));
+  return snapshotEntries<
+    Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+  >(snap)
+    .map(({ id, data }) => normalizeUserRecord(id, data))
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export async function toggleUserStatus(uid: string, nextStatus: UserStatus): Promise<void> {
+  await ensureAdminFirebaseAuth();
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+
+  try {
+    const snap = await withRtdbTimeout(get(userRef));
+    if (!snap.exists()) {
+      throw new Error('User not found in database.');
+    }
+    const existing = normalizeUserRecord(
+      uid,
+      snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await withRtdbTimeout(
+      update(userRef, {
+        status: nextStatus,
+        phone: existing.phone || existing.mobile,
+        balance: existing.walletBalance,
+      })
+    );
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user status.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].status = nextStatus;
+    writeLocalStore(store);
+  }
+}
+
+export async function updateUserRole(uid: string, role: UserRole): Promise<void> {
+  await ensureAdminFirebaseAuth();
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+
+  try {
+    const snap = await withRtdbTimeout(get(userRef));
+    if (!snap.exists()) throw new Error('User not found.');
+    const existing = normalizeUserRecord(
+      uid,
+      snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await withRtdbTimeout(
+      update(userRef, {
+        role,
+        phone: existing.phone || existing.mobile,
+        balance: existing.walletBalance,
+      })
+    );
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user role.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].role = role;
+    writeLocalStore(store);
+  }
+}
+
+export async function adminUpdateUserBalance(
+  uid: string,
+  input: {
+    mode: 'add' | 'deduct' | 'set';
+    amount: number;
+    reason?: string;
+  },
+  actorRole?: UserRole
+): Promise<UserRecord> {
+  if (actorRole !== 'admin') {
+    throw new Error('Access denied: only administrators can update user balances.');
+  }
+  const amount = Math.round(Number(input.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || (input.mode === 'set' ? amount < 0 : amount <= 0)) {
+    throw new Error('Please enter a valid amount.');
+  }
+
+  await ensureAdminFirebaseAuth();
+  const now = Date.now();
+  const reason = (input.reason || '').trim();
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+
+  let updatedUser: UserRecord | null = null;
+  let txType: TransactionType = 'admin_set';
+  let txDelta = 0;
+  let nextBalance = 0;
+  let txError: Error | null = null;
+
+  try {
+    const txRes = await withRtdbTimeout(
+      runTransaction(userRef, (current) => {
+        if (!current) {
+          txError = new Error('User not found in database.');
+          return;
+        }
+        const existing = normalizeUserRecord(
+          uid,
+          current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+        );
+        const prevBalance = Number(existing.walletBalance || 0);
+
+        if (input.mode === 'add') {
+          nextBalance = Math.round((prevBalance + amount) * 100) / 100;
+          txType = 'admin_credit';
+          txDelta = amount;
+        } else if (input.mode === 'deduct') {
+          if (amount > prevBalance) {
+            txError = new Error('Deduction amount exceeds user available wallet balance.');
+            return;
+          }
+          nextBalance = Math.round((prevBalance - amount) * 100) / 100;
+          txType = 'admin_debit';
+          txDelta = -amount;
+        } else {
+          nextBalance = amount;
+          txType = 'admin_set';
+          txDelta = Math.round((amount - prevBalance) * 100) / 100;
+        }
+
+        updatedUser = {
+          ...existing,
+          balance: nextBalance,
+          walletBalance: nextBalance,
+        };
+
+        return {
+          ...current,
+          balance: nextBalance,
+          walletBalance: nextBalance,
+          phone: existing.phone || existing.mobile,
+        };
+      })
+    );
+
+    if (txError) throw txError;
+    if (!txRes.committed || !updatedUser) {
+      throw new Error('Unable to update user balance.');
+    }
+
+    const txTitle =
+      reason ||
+      (input.mode === 'add'
+        ? 'Admin Wallet Credit'
+        : input.mode === 'deduct'
+          ? 'Admin Wallet Deduction'
+          : 'Admin Balance Adjustment');
+
+    await appendTransactionRtdb(db, {
+      uid,
+      type: txType,
+      title: txTitle,
+      message: `${txTitle} (${txDelta >= 0 ? '+' : ''}₹${Math.abs(txDelta).toLocaleString('en-IN')}).`,
+      status: txDelta >= 0 ? 'approved' : 'info',
+      amount: txDelta,
+      balanceAfter: nextBalance,
+      note: reason || undefined,
+      createdAt: now,
+      ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
+    });
+
+    const store = readLocalStore();
+    const finalUser = updatedUser as UserRecord;
+    const { uid: _omitUid, ...rest } = finalUser;
+    void _omitUid;
+    store.users[uid] = rest;
+    appendTransactionLocal(store, {
+      uid,
+      type: txType,
+      title: txTitle,
+      amount: txDelta,
+      balanceAfter: nextBalance,
+      note: reason || undefined,
+      createdAt: now,
+      ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
+    });
+    writeLocalStore(store);
+
+    return finalUser;
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to update user balance.'));
+  }
+}
+
+export async function adminUpdateUserPassword(
+  uid: string,
+  newPassword: string,
+  actorRole?: UserRole
+): Promise<{ password: string; plainPassword: string }> {
+  if (actorRole !== 'admin') {
+    throw new Error('Access denied: only administrators can update user passwords.');
+  }
+  if (!newPassword || newPassword.trim().length === 0 || newPassword.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  if (newPassword.length > 128) {
+    throw new Error('Password must be 128 characters or fewer.');
+  }
+
+  await ensureAdminFirebaseAuth();
+  const hashedPassword = await hashPassword(newPassword);
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+
+  try {
+    const snap = await withRtdbTimeout(get(userRef));
+    if (!snap.exists()) {
+      throw new Error('User not found in database.');
+    }
+    const existing = normalizeUserRecord(
+      uid,
+      snap.val() as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+    );
+    await withRtdbTimeout(
+      update(userRef, {
+        password: hashedPassword,
+        plainPassword: newPassword,
+        phone: existing.phone || existing.mobile,
+        balance: existing.walletBalance,
+      })
+    );
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update user password.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].password = hashedPassword;
+    store.users[uid].plainPassword = newPassword;
+    writeLocalStore(store);
+  }
+
+  return {
+    password: hashedPassword,
+    plainPassword: newPassword,
+  };
+}
+
+export async function toggleUserSelling(uid: string, enabled: boolean): Promise<void> {
+  await waitForAuthReady();
+  const db = getRealtimeDb();
+  try {
+    await withRtdbTimeout(update(ref(db, `users/${uid}`), { sellingEnabled: enabled }));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to update selling status.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].sellingEnabled = enabled;
+    writeLocalStore(store);
+  }
+}
+
+export async function updateUserProfileName(uid: string, name: string): Promise<string> {
+  const clean = name.trim();
+  if (clean.length < 2) throw new Error('Name must be at least 2 characters.');
+
+  await waitForAuthReady();
+  const db = getRealtimeDb();
+  try {
+    await withRtdbTimeout(update(ref(db, `users/${uid}`), { name: clean }));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to update profile name.'));
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].name = clean;
+    writeLocalStore(store);
+  }
+  return clean;
+}

@@ -350,7 +350,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
     let active = true;
     const unsubs: Array<() => void> = [];
 
-    const attachFirestoreListeners = async () => {
+    const attachRealtimeListeners = async () => {
       const authUser = await waitForAuthReady();
       if (!active || !authUser) return;
 
@@ -429,7 +429,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
                     ? 'error'
                     : 'info'
               );
-              void markNotificationRead(notif.id);
+              void markNotificationRead(notif.id, uid);
             }
           }
         })
@@ -466,7 +466,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
       );
     };
 
-    void attachFirestoreListeners();
+    void attachRealtimeListeners();
 
     const unsubscribeRealtime = subscribeUserRealtimeData(uid, () => {
       loadUserContext(uid, true).catch(() => {});

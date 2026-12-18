@@ -196,7 +196,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       try {
         await fetchAllAdminCollections();
       } catch (err) {
-        const msg = getReadableFirebaseError(err, 'Failed to load admin data from Firestore.');
+        const msg = getReadableFirebaseError(err, 'Failed to load admin data from Realtime Database.');
         if (!silent) {
           showToast(msg, 'error');
         }
@@ -211,7 +211,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
 
   useEffect(() => {
     let active = true;
-    const firestoreUnsubs: Array<() => void> = [];
+    const rtdbUnsubs: Array<() => void> = [];
     const unsubOtherCollections = subscribeAdminRealtimeData(() => {
       void fetchStaticAndAppealCollections().catch(() => {});
     });
@@ -222,7 +222,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
         await ensureAdminFirebaseAuth();
         if (!active) return;
 
-        firestoreUnsubs.push(
+        rtdbUnsubs.push(
           subscribeAllUsersRealtime(
             (freshUsers) => {
               if (!active) return;
@@ -236,7 +236,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
           )
         );
 
-        firestoreUnsubs.push(
+        rtdbUnsubs.push(
           subscribeAdminOrdersRealtime(
             (freshOrders) => {
               if (!active) return;
@@ -250,7 +250,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
           )
         );
 
-        firestoreUnsubs.push(
+        rtdbUnsubs.push(
           subscribeAdminUsdtOrdersRealtime(
             (freshUsdtOrders) => {
               if (!active) return;
@@ -264,7 +264,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
           )
         );
 
-        firestoreUnsubs.push(
+        rtdbUnsubs.push(
           subscribeMarketOrdersRealtime(
             (freshMarket) => {
               if (!active) return;
@@ -282,7 +282,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       } catch (err) {
         if (active) {
           showToast(
-            getReadableFirebaseError(err, 'Failed to sync users from Firestore.'),
+            getReadableFirebaseError(err, 'Failed to sync users from Realtime Database.'),
             'error'
           );
         }
@@ -298,7 +298,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     return () => {
       active = false;
       unsubOtherCollections();
-      firestoreUnsubs.forEach((u) => {
+      rtdbUnsubs.forEach((u) => {
         try {
           u();
         } catch {

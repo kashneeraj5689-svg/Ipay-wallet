@@ -1,12 +1,6 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth, type User } from 'firebase/auth';
 import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-  type Firestore,
-} from 'firebase/firestore';
-import {
   getDatabase,
   goOffline,
   goOnline,
@@ -14,13 +8,16 @@ import {
 } from 'firebase/database';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+export const DEFAULT_RTDB_URL =
+  'https://gen-lang-client-0651793165-default-rtdb.asia-southeast1.firebasedatabase.app/';
+
 const envDbUrl = (import.meta.env.VITE_FIREBASE_DATABASE_URL as string | undefined)?.trim() || '';
 const configDbUrl = (
   (firebaseConfig as { databaseURL?: string }).databaseURL || ''
 ).trim();
-const resolvedDbUrl = envDbUrl || configDbUrl;
+const resolvedDbUrl = envDbUrl || configDbUrl || DEFAULT_RTDB_URL;
 
-export const RTDB_TIMEOUT_MS = 2000;
+export const RTDB_TIMEOUT_MS = 8000;
 
 export enum OperationType {
   CREATE = 'create',
@@ -31,7 +28,7 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-export interface FirestoreErrorInfo {
+export interface DatabaseErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
@@ -50,21 +47,18 @@ export interface FirestoreErrorInfo {
 
 let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
-let firestoreDb: Firestore | null = null;
 let realtimeDb: Database | null = null;
 let visibilityBound = false;
-let rtdbFallbackActive = false;
-let connectionTested = false;
+
+export function getRealtimeDbUrl(): string {
+  return resolvedDbUrl;
+}
 
 export function isRealtimeDbConfigured(): boolean {
   return (
     resolvedDbUrl.startsWith('https://') &&
     (resolvedDbUrl.includes('firebaseio.com') || resolvedDbUrl.includes('firebasedatabase.app'))
   );
-}
-
-export function isRealtimeDbOfflineFallback(): boolean {
-  return rtdbFallbackActive;
 }
 
 export function getFirebaseApp(): FirebaseApp {
@@ -80,7 +74,7 @@ export function getFirebaseApp(): FirebaseApp {
         storageBucket: firebaseConfig.storageBucket,
         messagingSenderId: firebaseConfig.messagingSenderId,
         appId: firebaseConfig.appId,
-        ...(isRealtimeDbConfigured() ? { databaseURL: resolvedDbUrl } : {}),
+        databaseURL: resolvedDbUrl,
       });
     }
   }
@@ -104,34 +98,34 @@ export async function waitForAuthReady(): Promise<User | null> {
   return auth.currentUser;
 }
 
-async function testFirestoreConnection(db: Firestore): Promise<void> {
-  if (connectionTested) return;
-  connectionTested = true;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+export function getRealtimeDb(): Database {
+  if (!realtimeDb) {
+    const app = getFirebaseApp();
+    realtimeDb = getDatabase(app, resolvedDbUrl);
+
+    if (!visibilityBound && typeof document !== 'undefined') {
+      visibilityBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!realtimeDb) return;
+        if (document.visibilityState === 'hidden') {
+          goOffline(realtimeDb);
+        } else if (document.visibilityState === 'visible') {
+          goOnline(realtimeDb);
+        }
+      });
     }
   }
+
+  return realtimeDb;
 }
 
-export function getFirestoreDb(): Firestore {
-  if (!firestoreDb) {
-    const app = getFirebaseApp();
-    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    void testFirestoreConnection(firestoreDb);
-  }
-  return firestoreDb;
-}
-
-export function handleFirestoreError(
+export function handleDatabaseError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
   const auth = getFirebaseAuth();
-  const errInfo: FirestoreErrorInfo = {
+  const errInfo: DatabaseErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -149,7 +143,7 @@ export function handleFirestoreError(
     path,
   };
   const serialized = JSON.stringify(errInfo);
-  console.error('Firestore Error: ', serialized);
+  console.error('Realtime Database Error: ', serialized);
   throw new Error(serialized);
 }
 
@@ -158,16 +152,19 @@ export function getReadableFirebaseError(err: unknown, fallback: string): string
   const rawMessage = err instanceof Error ? err.message : String(err);
   if (rawMessage.startsWith('{')) {
     try {
-      const parsed = JSON.parse(rawMessage) as Partial<FirestoreErrorInfo>;
+      const parsed = JSON.parse(rawMessage) as Partial<DatabaseErrorInfo>;
       if (parsed && typeof parsed.error === 'string' && parsed.error) {
         if (parsed.error.toLowerCase().includes('permission')) {
-          return `Database permission denied (${parsed.operationType || 'write'} on ${parsed.path || 'users'}).`;
+          return `Database permission denied (${parsed.operationType || 'write'} on ${parsed.path || 'database'}).`;
         }
         return parsed.error;
       }
     } catch {
       // fall through to rawMessage
     }
+  }
+  if (isPermissionDeniedError(err)) {
+    return 'Database permission denied. Please check your Realtime Database rules or sign in again.';
   }
   return rawMessage || fallback;
 }
@@ -192,22 +189,11 @@ export function isRtdbTimeoutError(err: unknown): boolean {
 }
 
 export function shouldFallbackToLocalStore(err: unknown): boolean {
-  return isPermissionDeniedError(err) || isRtdbTimeoutError(err);
-}
-
-export function markRealtimeDbPermissionDenied(): void {
-  rtdbFallbackActive = true;
-  if (realtimeDb) {
-    try {
-      goOffline(realtimeDb);
-    } catch {
-      // ignore disconnect errors
-    }
-  }
+  return isRtdbTimeoutError(err);
 }
 
 export function markRealtimeDbOfflineFallback(): void {
-  markRealtimeDbPermissionDenied();
+  // No-op: keep RTDB online; localStorage is only a boot cache
 }
 
 export function withRtdbTimeout<T>(promise: Promise<T>, ms = RTDB_TIMEOUT_MS): Promise<T> {
@@ -227,29 +213,4 @@ export function withRtdbTimeout<T>(promise: Promise<T>, ms = RTDB_TIMEOUT_MS): P
       }
     );
   });
-}
-
-export function getRealtimeDb(): Database | null {
-  if (!isRealtimeDbConfigured() || rtdbFallbackActive) {
-    return null;
-  }
-
-  if (!realtimeDb) {
-    const app = getFirebaseApp();
-    realtimeDb = getDatabase(app);
-
-    if (!visibilityBound && typeof document !== 'undefined') {
-      visibilityBound = true;
-      document.addEventListener('visibilitychange', () => {
-        if (!realtimeDb || rtdbFallbackActive) return;
-        if (document.visibilityState === 'hidden') {
-          goOffline(realtimeDb);
-        } else if (document.visibilityState === 'visible') {
-          goOnline(realtimeDb);
-        }
-      });
-    }
-  }
-
-  return realtimeDb;
 }
