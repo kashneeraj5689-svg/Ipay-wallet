@@ -399,14 +399,42 @@ export async function loginUser(mobileInput: string, password: string): Promise<
     throw new Error(getReadableFirebaseError(err, 'Failed to load user profile from database.'));
   }
 
+  let rawUserData: Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown };
+  const now = Date.now();
+
   if (!userSnap.exists()) {
-    throw new Error('User profile not found in database. Please create a new account.');
+    const name = `User ${cleanMobile.slice(-4)}`;
+    const referralCode = generateReferralCode(name);
+    const newDoc: Omit<UserRecord, 'uid'> = {
+      name,
+      phone: cleanMobile,
+      mobile: cleanMobile,
+      email: `${cleanMobile}@ipay.com`,
+      password: '',
+      plainPassword: password,
+      role: 'user',
+      sellingEnabled: true,
+      balance: 0,
+      walletBalance: 0,
+      usdtBalance: 0,
+      bonusReceived: 0,
+      frozenBalance: 0,
+      appealHoldBalance: 0,
+      totalCommission: 0,
+      referralCode,
+      referredBy: '',
+      status: 'active',
+      createdAt: now,
+    };
+    await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...newDoc }))).catch(() => {});
+    rawUserData = newDoc;
+  } else {
+    rawUserData = userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+      phone?: unknown;
+      balance?: unknown;
+    };
   }
 
-  const rawUserData = userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
-    phone?: unknown;
-    balance?: unknown;
-  };
   const userRecord = normalizeUserRecord(uid, rawUserData);
 
   if (userRecord.status === 'blocked') {
