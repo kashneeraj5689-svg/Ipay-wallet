@@ -157,6 +157,29 @@ export async function loadMoreAdminMarketOrders(
     .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 }
 
+function hasMarketOrderProof(m: Partial<MarketOrder>): boolean {
+  return Boolean(
+    (m.utrNumber && String(m.utrNumber).trim()) ||
+      (m.proofImageBase64 && String(m.proofImageBase64).trim()) ||
+      (m.paymentScreenshot && String(m.paymentScreenshot).trim()) ||
+      m.hasProof
+  );
+}
+
+function isMarketOrderLockExpired(m: Partial<MarketOrder>, now = Date.now()): boolean {
+  if (m.expiresAt && Number(m.expiresAt) > 0) {
+    return now >= Number(m.expiresAt);
+  }
+  const lockTs = Number(m.lockedAt || m.claimedAt || m.createdAt || 0);
+  return lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS;
+}
+
+function buildExpiredOrderId(marketOrderId: string, buyerUid: string, claimTs: number): string {
+  const safeMarket = String(marketOrderId || 'MKT').replace(/[^A-Za-z0-9_-]/g, '');
+  const safeUid = String(buyerUid || 'USR').replace(/[^A-Za-z0-9_-]/g, '');
+  return claimTs > 0 ? `EXP_${safeMarket}_${safeUid}_${claimTs}` : generateId('EXP');
+}
+
 export function buildPoolMarketOrdersSnapshot(
   all: MarketOrder[],
   uid: string
@@ -180,11 +203,10 @@ export function buildPoolMarketOrdersSnapshot(
     if (isActiveMarketStatus(item.status)) {
       available.push(item);
     } else if (isLockedMarketStatus(item.status)) {
-      const lockTs = Number(item.lockedAt || item.claimedAt || item.createdAt || 0);
-      const isExpired =
-        (Boolean(item.expiresAt) && now >= Number(item.expiresAt)) ||
-        (lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS);
-      const isClaimedByUser = !isOwnSellOrder && (item.claimedByUid === uid || item.buyerId === uid);
+      const hasProof = hasMarketOrderProof(item);
+      const isExpired = !hasProof && isMarketOrderLockExpired(item, now);
+      const lockOwnerUid = item.claimedByUid || item.buyerId || item.lockedBy || '';
+      const isClaimedByUser = !isOwnSellOrder && lockOwnerUid === uid;
 
       if (isClaimedByUser && !isExpired) {
         if (!activeClaim) activeClaim = item;
@@ -198,8 +220,11 @@ export function buildPoolMarketOrdersSnapshot(
           claimedByUid: '',
           claimedByName: '',
           buyerId: '',
+          lockedBy: '',
+          claimedAt: 0,
           lockedAt: 0,
           expiresAt: 0,
+          expiredForUserId: lockOwnerUid || item.expiredForUserId || '',
         });
       } else if (isOwnSellOrder) {
         sellerOrders.push(item);
@@ -207,7 +232,11 @@ export function buildPoolMarketOrdersSnapshot(
     } else if (item.status === 'payment_submitted' || item.status === 'under_appeal') {
       if (isOwnSellOrder) {
         sellerOrders.push(item);
-      } else if (item.claimedByUid === uid || item.buyerId === uid) {
+      } else if (
+        item.claimedByUid === uid ||
+        item.buyerId === uid ||
+        item.lockedBy === uid
+      ) {
         buyerSubmittedOrders.push(item);
       }
     }
@@ -366,8 +395,8 @@ export async function claimMarketOrder(
     (m) =>
       m.id !== marketOrderId &&
       isLockedMarketStatus(m.status) &&
-      m.claimedByUid === user.uid &&
-      now - Number(m.claimedAt || m.createdAt || 0) < CLAIM_EXPIRY_MS
+      (m.claimedByUid === user.uid || m.buyerId === user.uid || m.lockedBy === user.uid) &&
+      !isMarketOrderLockExpired(m, now)
   );
   const hasActiveBuyOrder = userOrders.some(
     (o) =>
@@ -397,20 +426,20 @@ export async function claimMarketOrder(
 
         const isExpired =
           isLockedMarketStatus(m.status) &&
-          ((Boolean(m.expiresAt) && now >= Number(m.expiresAt)) ||
-            now - Number(m.lockedAt || m.claimedAt || m.createdAt || 0) >= CLAIM_EXPIRY_MS);
+          !hasMarketOrderProof(m) &&
+          isMarketOrderLockExpired(m, now);
         const wasLockedByUser =
           isLockedMarketStatus(m.status) &&
-          (m.claimedByUid === user.uid || m.buyerId === user.uid);
+          (m.claimedByUid === user.uid || m.buyerId === user.uid || m.lockedBy === user.uid);
 
         if (!isActiveMarketStatus(m.status) && !isExpired && !wasLockedByUser) {
           txError = new Error('This order was just locked by another buyer. Please pick another order.');
           return;
         }
 
-        const nextClaimedAt =
-          wasLockedByUser && m.claimedAt && !isExpired ? m.claimedAt : now;
-        const lockedAt = nextClaimedAt;
+        const existingLockTs = Number(m.lockedAt || m.claimedAt || 0);
+        const lockedAt =
+          wasLockedByUser && existingLockTs > 0 && !isExpired ? existingLockTs : now;
         const expiresAt = lockedAt + CLAIM_EXPIRY_MS;
 
         const nextObj: MarketOrder = {
@@ -419,8 +448,9 @@ export async function claimMarketOrder(
           status: 'locked',
           claimedByUid: user.uid,
           claimedByName: user.name,
-          claimedAt: nextClaimedAt,
+          claimedAt: lockedAt,
           buyerId: user.uid,
+          lockedBy: user.uid,
           lockedAt,
           expiresAt,
         };
@@ -452,7 +482,7 @@ export async function releaseMarketOrder(marketOrderId: string, uid: string): Pr
         const m = current as MarketOrder;
         if (
           isLockedMarketStatus(m.status) &&
-          (m.claimedByUid === uid || m.buyerId === uid)
+          (m.claimedByUid === uid || m.buyerId === uid || m.lockedBy === uid)
         ) {
           return {
             ...m,
@@ -460,6 +490,8 @@ export async function releaseMarketOrder(marketOrderId: string, uid: string): Pr
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
+            lockedBy: '',
+            claimedAt: 0,
             lockedAt: 0,
             expiresAt: 0,
           };
@@ -1285,8 +1317,21 @@ export async function resolveAppeal(input: {
     }
 
     if (isEscrowDispute && appeal.marketOrderId && marketItem) {
-      updates[`marketOrders/${appeal.marketOrderId}/status`] =
-        input.resolution === 'resolved_buyer' ? 'completed' : 'cancelled';
+      if (input.resolution === 'resolved_buyer') {
+        updates[`marketOrders/${appeal.marketOrderId}/status`] = 'completed';
+      } else if (appeal.sellerId) {
+        updates[`marketOrders/${appeal.marketOrderId}/status`] = 'cancelled';
+      } else {
+        updates[`marketOrders/${appeal.marketOrderId}/status`] = 'available';
+        updates[`marketOrders/${appeal.marketOrderId}/claimedByUid`] = '';
+        updates[`marketOrders/${appeal.marketOrderId}/claimedByName`] = '';
+        updates[`marketOrders/${appeal.marketOrderId}/buyerId`] = '';
+        updates[`marketOrders/${appeal.marketOrderId}/lockedBy`] = '';
+        updates[`marketOrders/${appeal.marketOrderId}/claimedAt`] = 0;
+        updates[`marketOrders/${appeal.marketOrderId}/lockedAt`] = 0;
+        updates[`marketOrders/${appeal.marketOrderId}/expiresAt`] = 0;
+        updates[`marketOrders/${appeal.marketOrderId}/appealId`] = '';
+      }
     }
 
     const nextOrderStatus: OrderStatus =
@@ -1339,7 +1384,6 @@ export async function expireClaimedMarketOrder(
   const db = getRealtimeDb();
   const existingOrders = await getUserOrders(user.uid);
   const now = Date.now();
-  const expOrderId = generateId('EXP');
 
   try {
     let marketItem: Omit<MarketOrder, 'id'> | undefined = fallbackOrder;
@@ -1349,32 +1393,54 @@ export async function expireClaimedMarketOrder(
       marketItem = snap.val() as Omit<MarketOrder, 'id'>;
     }
 
+    if (marketItem && hasMarketOrderProof(marketItem)) {
+      throw new Error('Payment proof has already been submitted for this order.');
+    }
+
+    const claimOwnerUid =
+      marketItem?.claimedByUid || marketItem?.buyerId || marketItem?.lockedBy || '';
     const claimTs = Number(
-      (snap.exists() && marketItem?.claimedByUid === user.uid ? marketItem.claimedAt : undefined) ||
+      (snap.exists() && claimOwnerUid === user.uid
+        ? marketItem?.lockedAt || marketItem?.claimedAt
+        : undefined) ||
+        fallbackOrder?.lockedAt ||
         fallbackOrder?.claimedAt ||
         0
     );
 
+    const expOrderId = buildExpiredOrderId(marketOrderId, user.uid, claimTs);
     const alreadyRecorded = existingOrders.find(
       (o) =>
-        o.marketOrderId === marketOrderId &&
-        (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired')
+        o.orderId === expOrderId ||
+        (o.marketOrderId === marketOrderId &&
+          (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired'))
     );
 
-    if (snap.exists() && marketItem && isLockedMarketStatus(marketItem.status)) {
+    if (
+      snap.exists() &&
+      marketItem &&
+      isLockedMarketStatus(marketItem.status) &&
+      !hasMarketOrderProof(marketItem)
+    ) {
       await withRtdbTimeout(
         runTransaction(marketRef, (current) => {
-          if (!current) return current;
+          if (current === null) return null;
           const m = current as Omit<MarketOrder, 'id'>;
-          if (!isLockedMarketStatus(m.status)) return current;
+          if (!isLockedMarketStatus(m.status) || hasMarketOrderProof(m)) return current;
+          const ownerUid = m.claimedByUid || m.buyerId || m.lockedBy || '';
+          const sameBuyer = ownerUid === user.uid;
+          if (!sameBuyer && !isMarketOrderLockExpired(m, now)) return current;
           return {
             ...m,
             status: m.sellerUid ? 'active' : 'available',
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
+            lockedBy: '',
+            claimedAt: 0,
             lockedAt: 0,
             expiresAt: 0,
+            expiredForUserId: ownerUid || user.uid,
           };
         })
       );
@@ -1388,8 +1454,21 @@ export async function expireClaimedMarketOrder(
       throw new Error('Market order not found.');
     }
 
+    const expRef = ref(db, `orders/${expOrderId}`);
+    const existingExpSnap = await withRtdbTimeout(get(expRef));
+    if (existingExpSnap.exists()) {
+      const existingVal = existingExpSnap.val() as Omit<OrderRecord, 'orderId'>;
+      return { orderId: expOrderId, ...existingVal };
+    }
+
+    const effectiveLockedAt = claimTs || now;
+    const effectiveExpiresAt = Number(
+      marketItem.expiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS
+    );
+
     const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
       uid: user.uid,
+      expiredForUserId: user.uid,
       userName: user.name,
       userMobile: user.mobile,
       type: 'BUY',
@@ -1402,17 +1481,18 @@ export async function expireClaimedMarketOrder(
       status: 'expired',
       createdAt: now,
       marketOrderId,
-      marketClaimedAt: claimTs || now,
-      lockedAt: claimTs || now,
-      expiresAt: (claimTs || now) + CLAIM_EXPIRY_MS,
+      marketClaimedAt: effectiveLockedAt,
+      lockedAt: effectiveLockedAt,
+      expiresAt: effectiveExpiresAt,
       sellerUid: marketItem.sellerUid || undefined,
+      sellerName: marketItem.sellerName || undefined,
       sellerOrderId: marketItem.sellerOrderId || undefined,
       rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
     });
 
     await withRtdbTimeout(
       set(
-        ref(db, `orders/${expOrderId}`),
+        expRef,
         stripUndefinedDeep({
           orderId: expOrderId,
           ...orderBody,
@@ -1431,47 +1511,129 @@ export async function expireClaimedMarketOrder(
 }
 
 export async function cleanupExpiredMarketOrders(
-  currentUser?: UserRecord | null
-): Promise<void> {
+  currentUser?: UserRecord | null,
+  marketOrdersSnapshot?: MarketOrder[]
+): Promise<boolean> {
   try {
     await waitForAuthReady();
     const db = getRealtimeDb();
-    const all = await getAllMarketOrders();
+    const all = Array.isArray(marketOrdersSnapshot)
+      ? marketOrdersSnapshot
+      : await getAllMarketOrders();
     const now = Date.now();
+    let releasedAny = false;
 
     for (const item of all) {
       if (!isLockedMarketStatus(item.status)) continue;
-      const lockTs = Number(item.lockedAt || item.claimedAt || item.createdAt || 0);
-      const isExpired =
-        (Boolean(item.expiresAt) && now >= Number(item.expiresAt)) ||
-        (lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS);
-      if (!isExpired) continue;
+      if (hasMarketOrderProof(item)) continue;
+      if (!isMarketOrderLockExpired(item, now)) continue;
 
-      if (
-        currentUser &&
-        (item.claimedByUid === currentUser.uid || item.buyerId === currentUser.uid)
-      ) {
-        await expireClaimedMarketOrder(item.id, currentUser, item).catch(() => null);
-      } else {
-        await withRtdbTimeout(
-          update(ref(db, `marketOrders/${item.id}`), {
-            status: item.sellerUid ? 'active' : 'available',
+      const previousBuyerId = item.claimedByUid || item.buyerId || item.lockedBy || '';
+      const previousBuyerName = item.claimedByName || 'User';
+
+      if (currentUser && previousBuyerId === currentUser.uid) {
+        const res = await expireClaimedMarketOrder(item.id, currentUser, item).catch(() => null);
+        if (res) releasedAny = true;
+        continue;
+      }
+
+      const marketRef = ref(db, `marketOrders/${item.id}`);
+      const preSnap = await withRtdbTimeout(get(marketRef)).catch(() => null);
+      if (!preSnap || !preSnap.exists()) continue;
+
+      let releasedItem: Omit<MarketOrder, 'id'> | null = null;
+      let capturedPrevBuyerId = previousBuyerId;
+      let capturedPrevBuyerName = previousBuyerName;
+      let capturedClaimTs = Number(item.lockedAt || item.claimedAt || 0);
+      let capturedExpiresAt = Number(item.expiresAt || 0);
+
+      const txRes = await withRtdbTimeout(
+        runTransaction(marketRef, (current) => {
+          if (current === null) return null;
+          const m = current as Omit<MarketOrder, 'id'>;
+          if (!isLockedMarketStatus(m.status)) return current;
+          if (hasMarketOrderProof(m)) return current;
+          if (!isMarketOrderLockExpired(m, now)) return current;
+
+          capturedPrevBuyerId = m.claimedByUid || m.buyerId || m.lockedBy || previousBuyerId;
+          capturedPrevBuyerName = m.claimedByName || previousBuyerName;
+          capturedClaimTs = Number(m.lockedAt || m.claimedAt || 0);
+          capturedExpiresAt = Number(m.expiresAt || 0);
+          releasedItem = m;
+
+          return {
+            ...m,
+            status: m.sellerUid ? 'active' : 'available',
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
+            lockedBy: '',
+            claimedAt: 0,
             lockedAt: 0,
             expiresAt: 0,
-          })
-        ).catch(() => {});
+            expiredForUserId: capturedPrevBuyerId,
+          };
+        })
+      ).catch(() => null);
+
+      if (txRes?.committed && releasedItem) {
+        releasedAny = true;
+        if (capturedPrevBuyerId) {
+          const marketSnapshot = releasedItem as Omit<MarketOrder, 'id'>;
+          const effectiveLockedAt = capturedClaimTs || now;
+          const effectiveExpiresAt = capturedExpiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS;
+          const expOrderId = buildExpiredOrderId(item.id, capturedPrevBuyerId, capturedClaimTs);
+          const expRef = ref(db, `orders/${expOrderId}`);
+          const expSnap = await withRtdbTimeout(get(expRef)).catch(() => null);
+          if (expSnap && !expSnap.exists()) {
+            const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+              uid: capturedPrevBuyerId,
+              expiredForUserId: capturedPrevBuyerId,
+              userName: capturedPrevBuyerName,
+              userMobile: '',
+              type: 'BUY',
+              amount: marketSnapshot.amount,
+              commissionRate: marketSnapshot.commissionRate,
+              commissionAmount: marketSnapshot.commissionAmount,
+              totalPayout: marketSnapshot.totalReturn,
+              utrNumber: '',
+              proofImageBase64: '',
+              status: 'expired',
+              createdAt: now,
+              marketOrderId: item.id,
+              marketClaimedAt: effectiveLockedAt,
+              lockedAt: effectiveLockedAt,
+              expiresAt: effectiveExpiresAt,
+              sellerUid: marketSnapshot.sellerUid || undefined,
+              sellerName: marketSnapshot.sellerName || undefined,
+              sellerOrderId: marketSnapshot.sellerOrderId || undefined,
+              rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
+            });
+            await withRtdbTimeout(
+              set(
+                expRef,
+                stripUndefinedDeep({
+                  orderId: expOrderId,
+                  ...orderBody,
+                  uidCreatedAt: makeCompositeSortKey(capturedPrevBuyerId, now),
+                })
+              )
+            ).catch(() => {});
+          }
+        }
       }
     }
+
+    return releasedAny;
   } catch (err) {
     console.warn('cleanupExpiredMarketOrders error:', err);
+    return false;
   }
 }
 
 export async function submitExpiredOrderAppeal(input: {
   orderId: string;
+  marketOrderId?: string;
   user: UserRecord;
   reason: string;
   utrNumber?: string;
@@ -1501,63 +1663,173 @@ export async function submitExpiredOrderAppeal(input: {
   try {
     const orderRef = ref(db, `orders/${input.orderId}`);
     const preSnap = await withRtdbTimeout(get(orderRef));
-    if (!preSnap.exists()) {
-      throw new Error('Order not found.');
-    }
-    let txErr: Error | null = null;
     let updatedOrder: OrderRecord | null = null;
 
-    const orderTx = await withRtdbTimeout(
-      runTransaction(orderRef, (current) => {
-        if (current === null) return null;
-        const existing = current as Omit<OrderRecord, 'orderId'>;
-        if (existing.uid !== input.user.uid) {
-          txErr = new Error('Unauthorized order access.');
-          return;
-        }
+    if (!preSnap.exists()) {
+      const targetMarketId = input.marketOrderId || '';
+      if (!targetMarketId) {
+        throw new Error('Order not found.');
+      }
+      const mSnap = await withRtdbTimeout(get(ref(db, `marketOrders/${targetMarketId}`)));
+      if (!mSnap.exists()) {
+        throw new Error('Order not found.');
+      }
+      const mVal = mSnap.val() as Omit<MarketOrder, 'id'>;
+      const newOrderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+        uid: input.user.uid,
+        expiredForUserId: input.user.uid,
+        userName: input.user.name,
+        userMobile: input.user.mobile,
+        type: 'BUY',
+        amount: mVal.amount,
+        commissionRate: mVal.commissionRate,
+        commissionAmount: mVal.commissionAmount,
+        totalPayout: mVal.totalReturn,
+        utrNumber: utrNumber || '',
+        proofImageBase64: screenshot || '',
+        paymentScreenshot: screenshot || undefined,
+        hasProof: Boolean(screenshot),
+        isLateSubmission: Boolean(screenshot),
+        lateSubmittedAt: screenshot ? now : undefined,
+        status: 'under_appeal',
+        appealStatus: 'pending',
+        appealReason: reason,
+        appealProof: screenshot || '',
+        appealedAt: now,
+        appealId,
+        createdAt: now,
+        marketOrderId: targetMarketId,
+        sellerUid: mVal.sellerUid || undefined,
+        sellerName: mVal.sellerName || undefined,
+        sellerOrderId: mVal.sellerOrderId || undefined,
+      });
+      await withRtdbTimeout(
+        set(
+          orderRef,
+          stripUndefinedDeep({
+            orderId: input.orderId,
+            ...newOrderBody,
+            uidCreatedAt: makeCompositeSortKey(input.user.uid, now),
+          })
+        )
+      );
+      updatedOrder = { orderId: input.orderId, ...newOrderBody };
+    } else {
+      let txErr: Error | null = null;
+      const orderTx = await withRtdbTimeout(
+        runTransaction(orderRef, (current) => {
+          if (current === null) return null;
+          const existing = current as Omit<OrderRecord, 'orderId'>;
+          if (
+            existing.uid !== input.user.uid &&
+            existing.expiredForUserId !== input.user.uid
+          ) {
+            txErr = new Error('Unauthorized order access.');
+            return;
+          }
 
-        const nextUtr = utrNumber || existing.utrNumber || '';
-        const nextProof =
-          screenshot || existing.proofImageBase64 || existing.paymentScreenshot || '';
+          const nextUtr = utrNumber || existing.utrNumber || '';
+          const nextProof =
+            screenshot || existing.proofImageBase64 || existing.paymentScreenshot || '';
 
-        const patch: Partial<OrderRecord> = {
-          status: 'under_appeal',
-          appealStatus: 'pending',
-          appealReason: reason,
-          appealProof: nextProof,
-          appealedAt: now,
-          appealId,
-        };
-        if (nextUtr) patch.utrNumber = nextUtr;
-        if (nextProof) {
-          patch.proofImageBase64 = nextProof;
-          patch.paymentScreenshot = nextProof;
-          patch.hasProof = true;
-          patch.isLateSubmission = true;
-          patch.lateSubmittedAt = now;
-        }
+          const patch: Partial<OrderRecord> = {
+            status: 'under_appeal',
+            appealStatus: 'pending',
+            appealReason: reason,
+            appealProof: nextProof,
+            appealedAt: now,
+            appealId,
+            expiredForUserId: existing.expiredForUserId || input.user.uid,
+          };
+          if (nextUtr) patch.utrNumber = nextUtr;
+          if (nextProof) {
+            patch.proofImageBase64 = nextProof;
+            patch.paymentScreenshot = nextProof;
+            patch.hasProof = true;
+            patch.isLateSubmission = true;
+            patch.lateSubmittedAt = now;
+          }
 
-        const nextVal = stripUndefined({
-          ...existing,
-          ...patch,
-        });
-        updatedOrder = {
-          orderId: input.orderId,
-          ...nextVal,
-        };
-        return nextVal;
-      })
-    );
+          const nextVal = stripUndefined({
+            ...existing,
+            ...patch,
+          });
+          updatedOrder = {
+            orderId: input.orderId,
+            ...nextVal,
+          };
+          return nextVal;
+        })
+      );
 
-    if (txErr) throw txErr;
-    if (!orderTx.committed || !updatedOrder) {
-      throw new Error('Could not submit appeal.');
+      if (txErr) throw txErr;
+      if (!orderTx.committed || !updatedOrder) {
+        throw new Error('Could not submit appeal.');
+      }
     }
 
     const finalOrder: OrderRecord = updatedOrder;
+    const marketOrderIdToLock = finalOrder.marketOrderId || input.marketOrderId || '';
+
+    // Re-lock the underlying market order as 'under_appeal' so no other buyer can claim it while Admin reviews.
+    let reLockConflict = false;
+    if (marketOrderIdToLock) {
+      const marketRef = ref(db, `marketOrders/${marketOrderIdToLock}`);
+      const mPreSnap = await withRtdbTimeout(get(marketRef)).catch(() => null);
+      if (mPreSnap && mPreSnap.exists()) {
+        await withRtdbTimeout(
+          runTransaction(marketRef, (current) => {
+            if (current === null) return null;
+            const m = current as MarketOrder;
+            const ownerUid = m.claimedByUid || m.buyerId || m.lockedBy || '';
+            const ownedByOther = Boolean(ownerUid && ownerUid !== input.user.uid);
+            const terminalStatus =
+              m.status === 'completed' ||
+              m.status === 'cancelled' ||
+              m.status === 'cancelled_by_admin';
+            const activeOtherBuyer =
+              ownedByOther &&
+              (m.status === 'locked' ||
+                m.status === 'pending_payment' ||
+                m.status === 'claimed' ||
+                m.status === 'payment_submitted' ||
+                m.status === 'under_appeal');
+
+            if (terminalStatus || activeOtherBuyer) {
+              reLockConflict = true;
+              return current;
+            }
+
+            return stripUndefined({
+              ...m,
+              status: 'under_appeal',
+              appealId,
+              claimedByUid: input.user.uid,
+              claimedByName: input.user.name,
+              buyerId: input.user.uid,
+              lockedBy: input.user.uid,
+              expiredForUserId: input.user.uid,
+              buyerOrderId: input.orderId,
+              utrNumber: finalOrder.utrNumber || m.utrNumber || '',
+              hasProof: Boolean(finalOrder.appealProof || m.hasProof),
+              proofImageBase64: finalOrder.appealProof || m.proofImageBase64 || '',
+              paymentScreenshot: finalOrder.appealProof || m.paymentScreenshot || '',
+              paymentSubmittedAt: now,
+              lockedAt: now,
+              expiresAt: 0,
+            });
+          })
+        ).catch(() => {});
+      }
+    }
+
+    const appealReasonText = reLockConflict
+      ? `${reason} [Note: Market order was already claimed/completed by another user after expiry.]`
+      : reason;
+
     const appealBody: Omit<AppealRecord, 'id'> = {
       orderId: input.orderId,
-      marketOrderId: finalOrder.marketOrderId || input.orderId,
+      marketOrderId: marketOrderIdToLock || input.orderId,
       buyerId: input.user.uid,
       buyerName: input.user.name,
       buyerMobile: input.user.mobile,
@@ -1575,7 +1847,7 @@ export async function submitExpiredOrderAppeal(input: {
       videoProofUrl: '',
       hasProof: Boolean(finalOrder.appealProof),
       hasVideoProof: false,
-      reason,
+      reason: appealReasonText,
       orderCreatedAt: Number(finalOrder.createdAt || now),
       paymentSubmittedAt: now,
       appealCreatedAt: now,

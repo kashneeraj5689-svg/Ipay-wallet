@@ -26,6 +26,7 @@ import type {
   UserRole,
 } from '../../types/ipay';
 import {
+  cleanupExpiredMarketOrders,
   DEFAULT_QUERY_LIMIT,
   DEFAULT_SETTINGS,
   DEFAULT_USDT_DEPOSIT_CONFIG,
@@ -320,8 +321,16 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
 
     void startSync();
 
+    const runExpiryCleanup = () => {
+      if (!active) return;
+      void cleanupExpiredMarketOrders();
+    };
+    runExpiryCleanup();
+    const expiryInterval = window.setInterval(runExpiryCleanup, 10_000);
+
     return () => {
       active = false;
+      window.clearInterval(expiryInterval);
       unsubOtherCollections();
       rtdbUnsubs.forEach((u) => {
         try {

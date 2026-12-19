@@ -448,7 +448,11 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           setBuyerSubmittedOrders(pool.buyerSubmittedOrders);
 
           if (pool.expiredOwnClaims.length > 0 && user) {
-            void cleanupExpiredMarketOrders(user).then(() => loadUserContext(user.uid, true));
+            void cleanupExpiredMarketOrders(user, allMarket).then((released) => {
+              if (released) {
+                void loadUserContext(user.uid, true);
+              }
+            });
           }
 
           const newlySubmitted = pool.sellerOrders.filter(
@@ -468,17 +472,30 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
 
     void attachRealtimeListeners();
 
+    const runExpiryCheck = () => {
+      if (!active || !user) return;
+      void cleanupExpiredMarketOrders(user).then((released) => {
+        if (released && active) {
+          void loadUserContext(uid, true);
+        }
+      });
+    };
+    runExpiryCheck();
+    const expiryInterval = window.setInterval(runExpiryCheck, 10_000);
+
     const unsubscribeRealtime = subscribeUserRealtimeData(uid, () => {
       loadUserContext(uid, true).catch(() => {});
     });
     const onVis = () => {
       if (!document.hidden) {
+        runExpiryCheck();
         loadUserContext(uid, true).catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => {
       active = false;
+      window.clearInterval(expiryInterval);
       unsubs.forEach((u) => {
         try {
           u();
@@ -821,14 +838,53 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
   );
 
   const mergedOrders = useMemo(() => {
-    if (extraOrders.length === 0) return orders;
     const map = new Map<string, OrderRecord>();
     for (const o of extraOrders) map.set(o.orderId, o);
     for (const o of orders) map.set(o.orderId, o);
+
+    if (user?.uid && marketOrders.length > 0) {
+      const coveredMarketIds = new Set<string>();
+      for (const o of map.values()) {
+        if (o.marketOrderId) coveredMarketIds.add(o.marketOrderId);
+      }
+      for (const m of marketOrders) {
+        if (
+          m.expiredForUserId === user.uid &&
+          !coveredMarketIds.has(m.id) &&
+          (m.status === 'active' || m.status === 'available')
+        ) {
+          const syntheticId = `EXP_${m.id}_${user.uid}`;
+          if (!map.has(syntheticId)) {
+            map.set(syntheticId, {
+              orderId: syntheticId,
+              uid: user.uid,
+              expiredForUserId: user.uid,
+              userName: user.name,
+              userMobile: user.mobile,
+              type: 'BUY',
+              amount: m.amount,
+              commissionRate: m.commissionRate,
+              commissionAmount: m.commissionAmount,
+              totalPayout: m.totalReturn,
+              utrNumber: '',
+              proofImageBase64: '',
+              status: 'expired',
+              createdAt: Number(m.createdAt || Date.now()),
+              marketOrderId: m.id,
+              sellerUid: m.sellerUid,
+              sellerName: m.sellerName,
+              sellerOrderId: m.sellerOrderId,
+              rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
+            });
+          }
+        }
+      }
+    }
+
     return Array.from(map.values()).sort(
       (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
     );
-  }, [orders, extraOrders]);
+  }, [orders, extraOrders, marketOrders, user]);
 
   const mergedUsdtOrders = useMemo(() => {
     if (extraUsdtOrders.length === 0) return usdtOrders;
@@ -1348,7 +1404,9 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             onClose={() => setExpiredAppealOrder(null)}
             onSubmitted={(updatedOrder) => {
               setOrders((prev) =>
-                prev.map((o) => (o.orderId === updatedOrder.orderId ? updatedOrder : o))
+                prev.some((o) => o.orderId === updatedOrder.orderId)
+                  ? prev.map((o) => (o.orderId === updatedOrder.orderId ? updatedOrder : o))
+                  : [updatedOrder, ...prev]
               );
               setExpiredAppealOrder(null);
               loadUserContext(user.uid, true);

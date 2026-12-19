@@ -152,6 +152,7 @@ export interface OrderRecord {
   appealedAt?: number;
   lockedAt?: number;
   expiresAt?: number;
+  expiredForUserId?: string;
   referralCommissionCredited?: boolean;
   payoutMethod?: 'upi' | 'bank';
   payoutDetails?: string;
@@ -184,9 +185,11 @@ export interface MarketOrder {
   claimedByUid: string;
   claimedByName: string;
   buyerId?: string;
+  lockedBy?: string;
   claimedAt?: number;
   lockedAt?: number;
   expiresAt?: number;
+  expiredForUserId?: string;
   paymentSubmittedAt?: number;
   utrNumber: string;
   payerUpiId?: string;

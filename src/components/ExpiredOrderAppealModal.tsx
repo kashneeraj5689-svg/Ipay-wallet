@@ -82,6 +82,7 @@ export function ExpiredOrderAppealModal({
     try {
       const updated = await submitExpiredOrderAppeal({
         orderId: order.orderId,
+        marketOrderId: order.marketOrderId,
         user,
         reason: cleanReason,
         utrNumber: cleanUtr || undefined,

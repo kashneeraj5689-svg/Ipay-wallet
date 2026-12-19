@@ -27,6 +27,7 @@ import type {
 } from '../types/ipay';
 import {
   CLAIM_EXPIRY_MS,
+  cleanupExpiredMarketOrders,
   DEFAULT_USDT_DEPOSIT_CONFIG,
   submitUsdtOrder,
 } from '../lib/database';
@@ -189,6 +190,28 @@ export const DepositTab = memo(function DepositTab({
       setMode(initialSubMode.mode);
     }
   }, [initialSubMode]);
+
+  const userRef = React.useRef(user);
+  userRef.current = user;
+
+  useEffect(() => {
+    if (mode !== 'inr') return;
+    let active = true;
+    const runCleanup = () => {
+      if (!active) return;
+      void cleanupExpiredMarketOrders(userRef.current).then((released) => {
+        if (released && active) {
+          onRefresh();
+        }
+      });
+    };
+    runCleanup();
+    const timer = window.setInterval(runCleanup, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [mode, user.uid, onRefresh]);
 
   const safeBuyerSubmittedOrders = useMemo(
     () => (Array.isArray(buyerSubmittedOrders) ? buyerSubmittedOrders : []),
