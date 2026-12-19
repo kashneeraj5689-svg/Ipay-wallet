@@ -462,6 +462,7 @@ export const AdminUsers = memo(function AdminUsers({
         );
         await onUpdated();
       } catch (err) {
+        console.error('Admin toggleUserStatus failed:', err);
         showToast(err instanceof Error ? err.message : 'Status update failed.', 'error');
       } finally {
         setTogglingUid(null);
@@ -480,8 +481,10 @@ export const AdminUsers = memo(function AdminUsers({
   const handleUpdateBalance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!balanceModalUser) return;
-    const amount = Number(balanceAmountStr);
+    const rawTrimmed = balanceAmountStr.trim();
+    const amount = Number(rawTrimmed);
     if (
+      rawTrimmed === '' ||
       !Number.isFinite(amount) ||
       (balanceMode !== 'set' && amount <= 0) ||
       (balanceMode === 'set' && amount < 0)
@@ -496,18 +499,28 @@ export const AdminUsers = memo(function AdminUsers({
         balanceModalUser.uid,
         {
           mode: balanceMode,
-          amount,
+          amount: Number(amount),
           reason: balanceReason.trim(),
         },
         'admin'
       );
+      setDetailsUser((prev) =>
+        prev && prev.uid === updated.uid
+          ? {
+              ...prev,
+              balance: Number(updated.walletBalance),
+              walletBalance: Number(updated.walletBalance),
+            }
+          : prev
+      );
       showToast(
-        `Updated ${updated.name}'s wallet balance to ${formatINR(updated.walletBalance)}.`,
+        `Balance updated successfully — ${updated.name}'s wallet is now ${formatINR(updated.walletBalance)}.`,
         'success'
       );
       setBalanceModalUser(null);
       await onUpdated();
     } catch (err) {
+      console.error('Admin handleUpdateBalance failed:', err);
       showToast(err instanceof Error ? err.message : 'Unable to update balance.', 'error');
     } finally {
       setUpdatingBalance(false);

@@ -70,6 +70,8 @@ export {
 } from './db/payments';
 
 export {
+  adminCancelOrder,
+  adminCompleteOrder,
   approveOrder,
   createBuyOrder,
   createSellInrOrder,
@@ -89,6 +91,7 @@ export {
 export {
   adminCancelMarketOrder,
   adminDeleteMarketOrder,
+  adminReleaseMarketOrder,
   buildPoolMarketOrdersSnapshot,
   cancelOwnSellOrder,
   claimMarketOrder,
@@ -104,6 +107,7 @@ export {
   releaseMarketOrder,
   resolveAppeal,
   seedDemoMarketOrders,
+  subscribeAdminAppealsRealtime,
   submitAppeal,
   submitClaimedMarketOrder,
   submitExpiredOrderAppeal,

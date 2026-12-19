@@ -28,6 +28,7 @@ import type {
 import {
   adminCancelMarketOrder,
   adminDeleteMarketOrder,
+  adminReleaseMarketOrder,
   createMarketOrder,
   fetchMarketOrderProofMedia,
   seedDemoMarketOrders,
@@ -136,11 +137,13 @@ function resolveSellerMethods(
 interface AdminMarketOrderRowProps {
   item: MarketOrder;
   sellerMethods: UserPaymentMethods;
+  isReleasing: boolean;
   isCancelling: boolean;
   isDeleting: boolean;
   isConfirmingDelete: boolean;
   onCopy: (value: string, label: string) => void;
   onInspect: (item: MarketOrder) => void;
+  onRelease: (item: MarketOrder) => void;
   onCancel: (item: MarketOrder) => void;
   onStartDelete: (id: string) => void;
   onConfirmDelete: (item: MarketOrder) => void;
@@ -150,16 +153,24 @@ interface AdminMarketOrderRowProps {
 const AdminMarketOrderRow = memo(function AdminMarketOrderRow({
   item,
   sellerMethods,
+  isReleasing,
   isCancelling,
   isDeleting,
   isConfirmingDelete,
   onCopy,
   onInspect,
+  onRelease,
   onCancel,
   onStartDelete,
   onConfirmDelete,
   onKeepDelete,
 }: AdminMarketOrderRowProps) {
+  const canRelease =
+    item.status === 'payment_submitted' ||
+    item.status === 'locked' ||
+    item.status === 'pending_payment' ||
+    item.status === 'claimed' ||
+    item.status === 'under_appeal';
   const canCancel =
     item.status !== 'completed' &&
     item.status !== 'cancelled' &&
@@ -300,9 +311,31 @@ const AdminMarketOrderRow = memo(function AdminMarketOrderRow({
             Inspect
           </button>
 
+          {canRelease && (
+            <button
+              type="button"
+              disabled={isReleasing || isCancelling || isDeleting}
+              onClick={() => onRelease(item)}
+              title="Approve payment, credit buyer balance, and mark order completed"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
+            >
+              {isReleasing ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Releasing...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Release / Complete
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={!canCancel || isCancelling || isDeleting}
+            disabled={!canCancel || isReleasing || isCancelling || isDeleting}
             onClick={() => onCancel(item)}
             title={
               canCancel
@@ -402,6 +435,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
   const [posting, setPosting] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | MarketOrderStatus>('all');
+  const [busyReleaseId, setBusyReleaseId] = useState<string | null>(null);
   const [busyCancelId, setBusyCancelId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -528,6 +562,32 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
     }
   };
 
+  const handleReleaseOrder = useCallback(
+    async (item: MarketOrder) => {
+      setBusyReleaseId(item.id);
+      try {
+        const res = await adminReleaseMarketOrder(item.id);
+        if (res.creditedAmount > 0) {
+          showToast(
+            `Order ${item.id} completed & ${formatINR(res.creditedAmount)} credited to ${
+              res.creditedBuyerName || 'Buyer'
+            }.`,
+            'success'
+          );
+        } else {
+          showToast(`Order ${item.id} marked as completed.`, 'success');
+        }
+        await onUpdated();
+      } catch (err) {
+        console.error('Admin adminReleaseMarketOrder failed:', err);
+        showToast(err instanceof Error ? err.message : 'Failed to release market order.', 'error');
+      } finally {
+        setBusyReleaseId(null);
+      }
+    },
+    [onUpdated, showToast]
+  );
+
   const handleCancelOrder = useCallback(
     async (item: MarketOrder) => {
       setBusyCancelId(item.id);
@@ -546,6 +606,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
         }
         await onUpdated();
       } catch (err) {
+        console.error('Admin adminCancelMarketOrder failed:', err);
         showToast(err instanceof Error ? err.message : 'Failed to cancel market order.', 'error');
       } finally {
         setBusyCancelId(null);
@@ -563,6 +624,7 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
         showToast(`Order ${item.id} deleted from Market Pool (balances unchanged).`, 'success');
         await onUpdated();
       } catch (err) {
+        console.error('Admin adminDeleteMarketOrder failed:', err);
         showToast(err instanceof Error ? err.message : 'Failed to delete market order.', 'error');
       } finally {
         setBusyDeleteId(null);
@@ -960,11 +1022,13 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
                     key={item.id}
                     item={item}
                     sellerMethods={sellerMethods}
+                    isReleasing={busyReleaseId === item.id}
                     isCancelling={busyCancelId === item.id}
                     isDeleting={busyDeleteId === item.id}
                     isConfirmingDelete={confirmDeleteId === item.id}
                     onCopy={handleCopy}
                     onInspect={setInspectItem}
+                    onRelease={handleReleaseOrder}
                     onCancel={handleCancelOrder}
                     onStartDelete={setConfirmDeleteId}
                     onConfirmDelete={handleDeleteOrder}
@@ -1229,7 +1293,40 @@ export const AdminMarketOrders = memo(function AdminMarketOrders({
               )}
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end bg-white shrink-0">
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white shrink-0">
+              {(inspectItem.status === 'payment_submitted' ||
+                inspectItem.status === 'locked' ||
+                inspectItem.status === 'pending_payment' ||
+                inspectItem.status === 'claimed' ||
+                inspectItem.status === 'under_appeal') && (
+                <button
+                  type="button"
+                  disabled={busyReleaseId === inspectItem.id}
+                  onClick={async () => {
+                    await handleReleaseOrder(inspectItem);
+                    setInspectItem(null);
+                  }}
+                  className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {busyReleaseId === inspectItem.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Release &amp; Complete
+                </button>
+              )}
+              {inspectItem.status !== 'completed' &&
+                inspectItem.status !== 'cancelled' &&
+                inspectItem.status !== 'cancelled_by_admin' && (
+                  <button
+                    type="button"
+                    disabled={busyCancelId === inspectItem.id}
+                    onClick={async () => {
+                      await handleCancelOrder(inspectItem);
+                      setInspectItem(null);
+                    }}
+                    className="min-h-[38px] px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 text-amber-900 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel &amp; Refund
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => setInspectItem(null)}

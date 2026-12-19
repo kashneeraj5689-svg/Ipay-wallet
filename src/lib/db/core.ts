@@ -392,11 +392,15 @@ export async function appendTransactionRtdb(
       kind: tokenKind,
     };
   }
-  await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates))).catch((err) => {
+  try {
+    await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
+  } catch (err) {
+    console.error(`RTDB appendTransactionRtdb failed for transactions/${input.uid}/${txId}:`, err);
     if (shouldFallbackToLocalStore(err)) {
       markRealtimeDbOfflineFallback();
     }
-  });
+    throw err;
+  }
   return txId;
 }
 

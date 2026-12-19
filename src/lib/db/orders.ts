@@ -396,12 +396,14 @@ export async function createSellOrder(input: {
   let txError: Error | null = null;
 
   try {
+    const userRef = ref(db, `users/${input.user.uid}`);
+    const preUserSnap = await withRtdbTimeout(get(userRef));
+    if (!preUserSnap.exists()) {
+      throw new Error(`User account not found at users/${input.user.uid}.`);
+    }
     const userTx = await withRtdbTimeout(
-      runTransaction(ref(db, `users/${input.user.uid}`), (current) => {
-        if (!current) {
-          txError = new Error('User account not found.');
-          return;
-        }
+      runTransaction(userRef, (current) => {
+        if (current === null) return null;
         const userData = normalizeUserRecord(
           input.user.uid,
           current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -424,7 +426,7 @@ export async function createSellOrder(input: {
     );
 
     if (txError) throw txError;
-    if (!userTx.committed) {
+    if (!userTx.committed || !userTx.snapshot.exists()) {
       throw new Error('Unable to create Sell order.');
     }
 
@@ -566,12 +568,14 @@ export async function createSellInrOrder(input: {
   let txError: Error | null = null;
 
   try {
+    const userRef = ref(db, `users/${input.user.uid}`);
+    const preUserSnap = await withRtdbTimeout(get(userRef));
+    if (!preUserSnap.exists()) {
+      throw new Error(`User account not found at users/${input.user.uid}.`);
+    }
     const userTx = await withRtdbTimeout(
-      runTransaction(ref(db, `users/${input.user.uid}`), (current) => {
-        if (!current) {
-          txError = new Error('User account not found.');
-          return;
-        }
+      runTransaction(userRef, (current) => {
+        if (current === null) return null;
         const userData = normalizeUserRecord(
           input.user.uid,
           current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -594,7 +598,7 @@ export async function createSellInrOrder(input: {
     );
 
     if (txError) throw txError;
-    if (!userTx.committed) {
+    if (!userTx.committed || !userTx.snapshot.exists()) {
       throw new Error('Unable to create Sell INR order.');
     }
 
@@ -884,13 +888,18 @@ export async function approveOrder(orderId: string): Promise<void> {
   let buyerOrderToCreditReferral = '';
 
   try {
+    const orderRef = ref(db, `orders/${orderId}`);
+    const preOrderSnap = await withRtdbTimeout(get(orderRef));
+    if (!preOrderSnap.exists()) {
+      throw new Error(`Order not found at orders/${orderId}.`);
+    }
+    const prevOrder = preOrderSnap.val() as OrderRecord;
+    const prevOrderStatus = prevOrder.status;
+
     let lockErr: Error | null = null;
     const orderTx = await withRtdbTimeout(
-      runTransaction(ref(db, `orders/${orderId}`), (current) => {
-        if (!current) {
-          lockErr = new Error('Order not found.');
-          return;
-        }
+      runTransaction(orderRef, (current) => {
+        if (current === null) return null;
         if (current.status !== 'pending' && current.status !== 'payment_submitted') {
           lockErr = new Error('Order has already been approved or processed.');
           return;
@@ -923,12 +932,18 @@ export async function approveOrder(orderId: string): Promise<void> {
       let nextBalance = 0;
       let userErr: Error | null = null;
 
+      const buyerRef = ref(db, `users/${order.uid}`);
+      const preBuyerSnap = await withRtdbTimeout(get(buyerRef));
+      if (!preBuyerSnap.exists()) {
+        await withRtdbTimeout(
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
+        throw new Error(`Associated user account not found at users/${order.uid}.`);
+      }
+
       const userTx = await withRtdbTimeout(
-        runTransaction(ref(db, `users/${order.uid}`), (current) => {
-          if (!current) {
-            userErr = new Error('Associated user account not found.');
-            return;
-          }
+        runTransaction(buyerRef, (current) => {
+          if (current === null) return null;
           const u = normalizeUserRecord(
             order.uid,
             current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -943,8 +958,18 @@ export async function approveOrder(orderId: string): Promise<void> {
           };
         })
       );
-      if (userErr) throw userErr;
-      if (!userTx.committed) throw new Error('Unable to credit buyer wallet.');
+      if (userErr) {
+        await withRtdbTimeout(
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
+        throw userErr;
+      }
+      if (!userTx.committed || !userTx.snapshot.exists()) {
+        await withRtdbTimeout(
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
+        throw new Error(`Unable to credit buyer wallet at users/${order.uid}.`);
+      }
 
       const formattedAmt = Number(order.amount || creditAmount).toLocaleString('en-IN');
       const formattedCredit = creditAmount.toLocaleString('en-IN');
@@ -989,27 +1014,40 @@ export async function approveOrder(orderId: string): Promise<void> {
       if (order.marketOrderId && marketVal && !order.isLateSubmission) {
         updates[`marketOrders/${order.marketOrderId}/status`] = 'completed';
         if (marketVal.sellerUid) {
-          await withRtdbTimeout(
-            runTransaction(ref(db, `users/${marketVal.sellerUid}`), (current) => {
-              if (!current) return;
-              const sellerData = normalizeUserRecord(
-                marketVal.sellerUid!,
-                current as Partial<Omit<UserRecord, 'uid'>> & {
-                  phone?: unknown;
-                  balance?: unknown;
-                }
+          const sellerRef = ref(db, `users/${marketVal.sellerUid}`);
+          const preSellerSnap = await withRtdbTimeout(get(sellerRef));
+          if (preSellerSnap.exists()) {
+            try {
+              await withRtdbTimeout(
+                runTransaction(sellerRef, (current) => {
+                  if (current === null) return null;
+                  const sellerData = normalizeUserRecord(
+                    marketVal.sellerUid!,
+                    current as Partial<Omit<UserRecord, 'uid'>> & {
+                      phone?: unknown;
+                      balance?: unknown;
+                    }
+                  );
+                  const decAmt = Math.min(
+                    Number(sellerData.frozenBalance || 0),
+                    Number(marketVal.amount || 0)
+                  );
+                  if (decAmt <= 0) return current;
+                  return {
+                    ...current,
+                    frozenBalance:
+                      Math.round(Math.max(0, Number(sellerData.frozenBalance || 0) - decAmt) * 100) /
+                      100,
+                  };
+                })
               );
-              const decAmt = Math.min(
-                Number(sellerData.frozenBalance || 0),
-                Number(marketVal.amount || 0)
+            } catch (sellerErr) {
+              console.error(
+                `RTDB approveOrder seller frozenBalance decrement failed at users/${marketVal.sellerUid}:`,
+                sellerErr
               );
-              if (decAmt <= 0) return current;
-              return {
-                ...current,
-                frozenBalance: Math.round(Math.max(0, sellerData.frozenBalance! - decAmt) * 100) / 100,
-              };
-            })
-          ).catch(() => {});
+            }
+          }
         }
       }
 
@@ -1036,12 +1074,18 @@ export async function approveOrder(orderId: string): Promise<void> {
       let balanceAfterSell = 0;
       let sellErr: Error | null = null;
 
+      const sellerRef = ref(db, `users/${order.uid}`);
+      const preSellerSnap = await withRtdbTimeout(get(sellerRef));
+      if (!preSellerSnap.exists()) {
+        await withRtdbTimeout(
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
+        throw new Error(`Associated seller account not found at users/${order.uid}.`);
+      }
+
       const userTx = await withRtdbTimeout(
-        runTransaction(ref(db, `users/${order.uid}`), (current) => {
-          if (!current) {
-            sellErr = new Error('Associated user account not found.');
-            return;
-          }
+        runTransaction(sellerRef, (current) => {
+          if (current === null) return null;
           const userData = normalizeUserRecord(
             order.uid,
             current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -1052,7 +1096,9 @@ export async function approveOrder(orderId: string): Promise<void> {
             const decFrozen = Math.min(Number(userData.frozenBalance || 0), sellAmt);
             return {
               ...current,
-              frozenBalance: Math.round(Math.max(0, Number(userData.frozenBalance || 0) - decFrozen) * 100) / 100,
+              frozenBalance:
+                Math.round(Math.max(0, Number(userData.frozenBalance || 0) - decFrozen) * 100) /
+                100,
             };
           }
           if (balanceAfterSell < sellAmt) {
@@ -1069,11 +1115,16 @@ export async function approveOrder(orderId: string): Promise<void> {
       );
       if (sellErr) {
         await withRtdbTimeout(
-          update(ref(db, `orders/${orderId}`), { status: order.status, approvedAt: null })
-        ).catch(() => {});
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
         throw sellErr;
       }
-      if (!userTx.committed) throw new Error('Unable to settle seller account.');
+      if (!userTx.committed || !userTx.snapshot.exists()) {
+        await withRtdbTimeout(
+          update(orderRef, { status: prevOrderStatus, approvedAt: null })
+        ).catch((revertErr) => console.error('Failed to revert order status:', revertErr));
+        throw new Error(`Unable to settle seller account at users/${order.uid}.`);
+      }
 
       const sellerTxId = generateId('TXN');
       const sellerNotifId = generateId('NTF');
@@ -1117,28 +1168,37 @@ export async function approveOrder(orderId: string): Promise<void> {
             const buyerComm = Math.round(Number(marketVal.commissionAmount || 0) * 100) / 100;
             let nextBuyerBal = 0;
 
-            await withRtdbTimeout(
-              runTransaction(ref(db, `users/${marketVal.claimedByUid}`), (current) => {
-                if (!current) return;
-                const buyerData = normalizeUserRecord(
-                  marketVal.claimedByUid,
-                  current as Partial<Omit<UserRecord, 'uid'>> & {
-                    phone?: unknown;
-                    balance?: unknown;
-                  }
+            const buyerRef = ref(db, `users/${marketVal.claimedByUid}`);
+            const preBuyerSnap = await withRtdbTimeout(get(buyerRef));
+            if (preBuyerSnap.exists()) {
+              const buyerTx = await withRtdbTimeout(
+                runTransaction(buyerRef, (current) => {
+                  if (current === null) return null;
+                  const buyerData = normalizeUserRecord(
+                    marketVal.claimedByUid,
+                    current as Partial<Omit<UserRecord, 'uid'>> & {
+                      phone?: unknown;
+                      balance?: unknown;
+                    }
+                  );
+                  nextBuyerBal =
+                    Math.round((Number(buyerData.walletBalance || 0) + buyerCredit) * 100) / 100;
+                  const nextBuyerComm =
+                    Math.round((Number(buyerData.totalCommission || 0) + buyerComm) * 100) / 100;
+                  return {
+                    ...current,
+                    balance: nextBuyerBal,
+                    walletBalance: nextBuyerBal,
+                    totalCommission: nextBuyerComm,
+                  };
+                })
+              );
+              if (!buyerTx.committed || !buyerTx.snapshot.exists()) {
+                throw new Error(
+                  `Unable to credit matched buyer wallet at users/${marketVal.claimedByUid}.`
                 );
-                nextBuyerBal =
-                  Math.round((Number(buyerData.walletBalance || 0) + buyerCredit) * 100) / 100;
-                const nextBuyerComm =
-                  Math.round((Number(buyerData.totalCommission || 0) + buyerComm) * 100) / 100;
-                return {
-                  ...current,
-                  balance: nextBuyerBal,
-                  walletBalance: nextBuyerBal,
-                  totalCommission: nextBuyerComm,
-                };
-              })
-            );
+              }
+            }
 
             const buyerTxId = generateId('TXN');
             const buyerNotifId = generateId('NTF');
@@ -1195,6 +1255,7 @@ export async function approveOrder(orderId: string): Promise<void> {
       await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
     }
   } catch (err) {
+    console.error(`RTDB approveOrder error at orders/${orderId}:`, err);
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.WRITE, `orders/${orderId}`);
     }
@@ -1206,6 +1267,39 @@ export async function approveOrder(orderId: string): Promise<void> {
   }
 }
 
+export async function adminCompleteOrder(orderId: string): Promise<void> {
+  await ensureAdminFirebaseAuth();
+  const db = getRealtimeDb();
+  const now = Date.now();
+  const orderRef = ref(db, `orders/${orderId}`);
+  try {
+    const snap = await withRtdbTimeout(get(orderRef));
+    if (!snap.exists()) {
+      throw new Error(`Order not found at orders/${orderId}.`);
+    }
+    const existing = snap.val() as OrderRecord;
+    if (existing.status === 'pending' || existing.status === 'payment_submitted') {
+      await approveOrder(orderId);
+      await withRtdbTimeout(update(orderRef, { status: 'completed', completedAt: now }));
+      return;
+    }
+    if (existing.status === 'approved') {
+      await withRtdbTimeout(update(orderRef, { status: 'completed', completedAt: now }));
+      return;
+    }
+    if (existing.status === 'completed') {
+      return;
+    }
+    throw new Error(`Cannot mark order with status "${existing.status}" as completed.`);
+  } catch (err) {
+    console.error(`RTDB adminCompleteOrder error at orders/${orderId}:`, err);
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `orders/${orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to complete order.'));
+  }
+}
+
 export async function rejectOrder(orderId: string, reason?: string): Promise<void> {
   const now = Date.now();
   const cleanReason = (reason || '').trim();
@@ -1213,13 +1307,16 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
   const db = getRealtimeDb();
 
   try {
+    const orderRef = ref(db, `orders/${orderId}`);
+    const preOrderSnap = await withRtdbTimeout(get(orderRef));
+    if (!preOrderSnap.exists()) {
+      throw new Error(`Order not found at orders/${orderId}.`);
+    }
+
     let lockErr: Error | null = null;
     const orderTx = await withRtdbTimeout(
-      runTransaction(ref(db, `orders/${orderId}`), (current) => {
-        if (!current) {
-          lockErr = new Error('Order not found.');
-          return;
-        }
+      runTransaction(orderRef, (current) => {
+        if (current === null) return null;
         if (current.status !== 'pending' && current.status !== 'payment_submitted') {
           lockErr = new Error('Order has already been processed.');
           return;
@@ -1261,9 +1358,10 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
       let nextWallet = Number(userData?.walletBalance || 0);
 
       if ((order.isEscrowHeld || order.type === 'sell_inr') && userData) {
-        await withRtdbTimeout(
-          runTransaction(ref(db, `users/${order.uid}`), (current) => {
-            if (!current) return;
+        const userRef = ref(db, `users/${order.uid}`);
+        const sellerTx = await withRtdbTimeout(
+          runTransaction(userRef, (current) => {
+            if (current === null) return null;
             const u = normalizeUserRecord(
               order.uid,
               current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -1274,10 +1372,14 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
               ...current,
               balance: nextWallet,
               walletBalance: nextWallet,
-              frozenBalance: Math.round(Math.max(0, Number(u.frozenBalance || 0) - refundFrozen) * 100) / 100,
+              frozenBalance:
+                Math.round(Math.max(0, Number(u.frozenBalance || 0) - refundFrozen) * 100) / 100,
             };
           })
         );
+        if (!sellerTx.committed || !sellerTx.snapshot.exists()) {
+          throw new Error(`Unable to refund seller balance at users/${order.uid}.`);
+        }
 
         const txId = generateId('TXN');
         const msg = `Sell Order ₹${amt.toLocaleString('en-IN')} Rejected & Refunded to wallet.`;
@@ -1375,29 +1477,38 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
             if (sellerOrderData.isEscrowHeld) {
               const refundAmt = Math.round(Number(sellerOrderData.amount || 0) * 100) / 100;
               let nextSellerBal = 0;
-              await withRtdbTimeout(
-                runTransaction(ref(db, `users/${sellerOrderData.uid}`), (current) => {
-                  if (!current) return;
-                  const su = normalizeUserRecord(
-                    sellerOrderData.uid,
-                    current as Partial<Omit<UserRecord, 'uid'>> & {
-                      phone?: unknown;
-                      balance?: unknown;
-                    }
+              const sellerRef = ref(db, `users/${sellerOrderData.uid}`);
+              const preSellerSnap = await withRtdbTimeout(get(sellerRef));
+              if (preSellerSnap.exists()) {
+                const sellerTx = await withRtdbTimeout(
+                  runTransaction(sellerRef, (current) => {
+                    if (current === null) return null;
+                    const su = normalizeUserRecord(
+                      sellerOrderData.uid,
+                      current as Partial<Omit<UserRecord, 'uid'>> & {
+                        phone?: unknown;
+                        balance?: unknown;
+                      }
+                    );
+                    const refundFrozen = Math.min(Number(su.frozenBalance || 0), refundAmt);
+                    nextSellerBal =
+                      Math.round((Number(su.walletBalance || 0) + refundAmt) * 100) / 100;
+                    return {
+                      ...current,
+                      balance: nextSellerBal,
+                      walletBalance: nextSellerBal,
+                      frozenBalance:
+                        Math.round(Math.max(0, Number(su.frozenBalance || 0) - refundFrozen) * 100) /
+                        100,
+                    };
+                  })
+                );
+                if (!sellerTx.committed || !sellerTx.snapshot.exists()) {
+                  throw new Error(
+                    `Unable to refund seller escrow at users/${sellerOrderData.uid}.`
                   );
-                  const refundFrozen = Math.min(Number(su.frozenBalance || 0), refundAmt);
-                  nextSellerBal =
-                    Math.round((Number(su.walletBalance || 0) + refundAmt) * 100) / 100;
-                  return {
-                    ...current,
-                    balance: nextSellerBal,
-                    walletBalance: nextSellerBal,
-                    frozenBalance:
-                      Math.round(Math.max(0, Number(su.frozenBalance || 0) - refundFrozen) * 100) /
-                      100,
-                  };
-                })
-              );
+                }
+              }
               const sTxId = generateId('TXN');
               const sTxPayload = buildTransactionPayload(sTxId, {
                 uid: sellerOrderData.uid,
@@ -1433,9 +1544,245 @@ export async function rejectOrder(orderId: string, reason?: string): Promise<voi
       await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
     }
   } catch (err) {
+    console.error(`RTDB rejectOrder error at orders/${orderId}:`, err);
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.WRITE, `orders/${orderId}`);
     }
     throw new Error(getReadableFirebaseError(err, 'Unable to reject order.'));
+  }
+}
+
+export async function adminCancelOrder(orderId: string, reason?: string): Promise<void> {
+  const now = Date.now();
+  const cleanReason = (reason || 'Cancelled by Admin').trim();
+  await ensureAdminFirebaseAuth();
+  const db = getRealtimeDb();
+
+  try {
+    const orderRef = ref(db, `orders/${orderId}`);
+    const preOrderSnap = await withRtdbTimeout(get(orderRef));
+    if (!preOrderSnap.exists()) {
+      throw new Error(`Order not found at orders/${orderId}.`);
+    }
+
+    let lockErr: Error | null = null;
+    const orderTx = await withRtdbTimeout(
+      runTransaction(orderRef, (current) => {
+        if (current === null) return null;
+        if (
+          current.status === 'completed' ||
+          current.status === 'approved' ||
+          current.status === 'cancelled' ||
+          current.status === 'rejected'
+        ) {
+          lockErr = new Error(`Order with status "${current.status}" cannot be cancelled.`);
+          return;
+        }
+        return stripUndefined({
+          ...current,
+          status: 'cancelled',
+          rejectedAt: now,
+          rejectionReason: cleanReason,
+        });
+      })
+    );
+    if (lockErr) throw lockErr;
+    if (!orderTx.committed || !orderTx.snapshot.exists()) {
+      throw new Error('Unable to cancel order.');
+    }
+
+    const order = orderTx.snapshot.val() as OrderRecord;
+    const marketSnap = order.marketOrderId
+      ? await withRtdbTimeout(get(ref(db, `marketOrders/${order.marketOrderId}`)))
+      : null;
+    const marketItem = marketSnap?.exists() ? (marketSnap.val() as MarketOrder) : null;
+    const updates: Record<string, unknown> = {};
+
+    if ((order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld) {
+      const amt = Math.round(Number(order.amount || 0) * 100) / 100;
+      const sellerRef = ref(db, `users/${order.uid}`);
+      const preSellerSnap = await withRtdbTimeout(get(sellerRef));
+      let nextWallet = 0;
+      if (preSellerSnap.exists()) {
+        const sellerTx = await withRtdbTimeout(
+          runTransaction(sellerRef, (current) => {
+            if (current === null) return null;
+            const u = normalizeUserRecord(
+              order.uid,
+              current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+            );
+            const refundFrozen = Math.min(Number(u.frozenBalance || 0), amt);
+            nextWallet = Math.round((Number(u.walletBalance || 0) + amt) * 100) / 100;
+            return {
+              ...current,
+              balance: nextWallet,
+              walletBalance: nextWallet,
+              frozenBalance:
+                Math.round(Math.max(0, Number(u.frozenBalance || 0) - refundFrozen) * 100) / 100,
+            };
+          })
+        );
+        if (!sellerTx.committed || !sellerTx.snapshot.exists()) {
+          throw new Error(`Unable to refund seller balance at users/${order.uid}.`);
+        }
+      }
+      const txId = generateId('TXN');
+      const notifId = generateId('NTF');
+      const msg = `Order ₹${amt.toLocaleString('en-IN')} cancelled by Admin and refunded to wallet.`;
+      const txPayload = buildTransactionPayload(txId, {
+        uid: order.uid,
+        type: 'sell_refund',
+        title: `Order Cancelled & Refunded (+₹${amt.toLocaleString('en-IN')})`,
+        message: msg,
+        status: 'info',
+        amount: amt,
+        balanceAfter: nextWallet,
+        orderId,
+        note: cleanReason,
+        createdAt: now,
+      });
+      updates[`transactions/${order.uid}/${txId}`] = txPayload;
+      updates[`recentActivity/${txId}`] = txPayload;
+      updates[`notifications/${order.uid}/${notifId}`] = buildNotificationPayload(notifId, {
+        uid: order.uid,
+        orderId,
+        orderKind: 'order',
+        status: 'rejected',
+        title: 'Order Cancelled & Refunded',
+        message: msg,
+        amount: amt,
+        read: false,
+        createdAt: now,
+      });
+
+      if (marketItem?.buyerOrderId) {
+        updates[`orders/${marketItem.buyerOrderId}/status`] = 'cancelled';
+        updates[`orders/${marketItem.buyerOrderId}/rejectedAt`] = now;
+      }
+      if (order.marketOrderId && marketItem) {
+        updates[`marketOrders/${order.marketOrderId}/status`] = 'cancelled_by_admin';
+      }
+    } else {
+      const userSnap = await withRtdbTimeout(get(ref(db, `users/${order.uid}`)));
+      const currentBal = userSnap.exists()
+        ? Number(
+            normalizeUserRecord(
+              order.uid,
+              userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+                phone?: unknown;
+                balance?: unknown;
+              }
+            ).walletBalance || 0
+          )
+        : 0;
+      const amt = Math.round(Number(order.amount || 0) * 100) / 100;
+      const txId = generateId('TXN');
+      const notifId = generateId('NTF');
+      const msg = `Order ₹${amt.toLocaleString('en-IN')} cancelled by Admin.`;
+      const txPayload = buildTransactionPayload(txId, {
+        uid: order.uid,
+        type: 'order_rejected',
+        title: `Order ₹${amt.toLocaleString('en-IN')} Cancelled`,
+        message: msg,
+        status: 'rejected',
+        amount: 0,
+        balanceAfter: currentBal,
+        orderId,
+        note: cleanReason,
+        createdAt: now,
+      });
+      updates[`transactions/${order.uid}/${txId}`] = txPayload;
+      updates[`recentActivity/${txId}`] = txPayload;
+      updates[`notifications/${order.uid}/${notifId}`] = buildNotificationPayload(notifId, {
+        uid: order.uid,
+        orderId,
+        orderKind: 'order',
+        status: 'rejected',
+        title: 'Order Cancelled',
+        message: msg,
+        amount: amt,
+        read: false,
+        createdAt: now,
+      });
+
+      if (order.marketOrderId && marketItem && !order.isLateSubmission) {
+        if (marketItem.sellerOrderId) {
+          const sOrderSnap = await withRtdbTimeout(get(ref(db, `orders/${marketItem.sellerOrderId}`)));
+          if (sOrderSnap.exists()) {
+            const sOrder = sOrderSnap.val() as OrderRecord;
+            if (sOrder.status === 'pending' || sOrder.status === 'payment_submitted') {
+              updates[`orders/${marketItem.sellerOrderId}/status`] = 'cancelled';
+              if (sOrder.isEscrowHeld) {
+                const refundAmt = Math.round(Number(sOrder.amount || 0) * 100) / 100;
+                const sellerRef = ref(db, `users/${sOrder.uid}`);
+                const preSellerSnap = await withRtdbTimeout(get(sellerRef));
+                let nextSellerBal = 0;
+                if (preSellerSnap.exists()) {
+                  await withRtdbTimeout(
+                    runTransaction(sellerRef, (current) => {
+                      if (current === null) return null;
+                      const su = normalizeUserRecord(
+                        sOrder.uid,
+                        current as Partial<Omit<UserRecord, 'uid'>> & {
+                          phone?: unknown;
+                          balance?: unknown;
+                        }
+                      );
+                      const refundFrozen = Math.min(Number(su.frozenBalance || 0), refundAmt);
+                      nextSellerBal =
+                        Math.round((Number(su.walletBalance || 0) + refundAmt) * 100) / 100;
+                      return {
+                        ...current,
+                        balance: nextSellerBal,
+                        walletBalance: nextSellerBal,
+                        frozenBalance:
+                          Math.round(
+                            Math.max(0, Number(su.frozenBalance || 0) - refundFrozen) * 100
+                          ) / 100,
+                      };
+                    })
+                  );
+                }
+                const sTxId = generateId('TXN');
+                const sTxPayload = buildTransactionPayload(sTxId, {
+                  uid: sOrder.uid,
+                  type: 'sell_refund',
+                  title: `Escrow Refunded (+₹${refundAmt.toLocaleString('en-IN')})`,
+                  message: `Escrow ₹${refundAmt.toLocaleString('en-IN')} refunded after Admin cancelled order.`,
+                  status: 'info',
+                  amount: refundAmt,
+                  balanceAfter: nextSellerBal,
+                  orderId: marketItem.sellerOrderId,
+                  createdAt: now,
+                });
+                updates[`transactions/${sOrder.uid}/${sTxId}`] = sTxPayload;
+                updates[`recentActivity/${sTxId}`] = sTxPayload;
+              }
+            }
+          }
+          updates[`marketOrders/${order.marketOrderId}/status`] = 'cancelled_by_admin';
+        } else {
+          updates[`marketOrders/${order.marketOrderId}/status`] = marketItem.sellerUid
+            ? 'active'
+            : 'available';
+          updates[`marketOrders/${order.marketOrderId}/claimedByUid`] = '';
+          updates[`marketOrders/${order.marketOrderId}/claimedByName`] = '';
+          updates[`marketOrders/${order.marketOrderId}/utrNumber`] = '';
+          updates[`marketOrders/${order.marketOrderId}/proofImageBase64`] = '';
+          updates[`marketOrders/${order.marketOrderId}/paymentScreenshot`] = '';
+          updates[`marketOrders/${order.marketOrderId}/buyerOrderId`] = '';
+        }
+      }
+    }
+
+    if (Object.keys(updates).length > 0) {
+      await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
+    }
+  } catch (err) {
+    console.error(`RTDB adminCancelOrder error at orders/${orderId}:`, err);
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.WRITE, `orders/${orderId}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Unable to cancel order.'));
   }
 }

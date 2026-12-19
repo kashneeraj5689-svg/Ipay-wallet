@@ -845,9 +845,10 @@ export async function adminUpdateUserBalance(
   if (actorRole !== 'admin') {
     throw new Error('Access denied: only administrators can update user balances.');
   }
-  const amount = Math.round(Number(input.amount) * 100) / 100;
+  const numericInput = Number(input.amount);
+  const amount = Math.round(numericInput * 100) / 100;
   if (!Number.isFinite(amount) || (input.mode === 'set' ? amount < 0 : amount <= 0)) {
-    throw new Error('Please enter a valid amount.');
+    throw new Error('Please enter a valid numeric INR amount.');
   }
 
   await ensureAdminFirebaseAuth();
@@ -863,17 +864,24 @@ export async function adminUpdateUserBalance(
   let txError: Error | null = null;
 
   try {
+    // Pre-fetch to confirm user exists in RTDB before runTransaction
+    // (RTDB invokes runTransaction once with null when not cached locally).
+    const preSnap = await withRtdbTimeout(get(userRef));
+    if (!preSnap.exists()) {
+      throw new Error(`User profile not found in Realtime Database at users/${uid}.`);
+    }
+
     const txRes = await withRtdbTimeout(
       runTransaction(userRef, (current) => {
-        if (!current) {
-          txError = new Error('User not found in database.');
-          return;
+        if (current === null) {
+          return null;
         }
         const existing = normalizeUserRecord(
           uid,
           current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
         );
-        const prevBalance = Number(existing.walletBalance || 0);
+        const rawPrev = Number(existing.walletBalance ?? existing.balance ?? 0);
+        const prevBalance = Number.isFinite(rawPrev) ? rawPrev : 0;
 
         if (input.mode === 'add') {
           nextBalance = Math.round((prevBalance + amount) * 100) / 100;
@@ -893,26 +901,33 @@ export async function adminUpdateUserBalance(
           txDelta = Math.round((amount - prevBalance) * 100) / 100;
         }
 
+        if (!Number.isFinite(nextBalance) || nextBalance < 0) {
+          txError = new Error('Calculated balance is invalid.');
+          return;
+        }
+
+        const safeNextBalance = Number(nextBalance);
         updatedUser = {
           ...existing,
-          balance: nextBalance,
-          walletBalance: nextBalance,
+          balance: safeNextBalance,
+          walletBalance: safeNextBalance,
         };
 
         return {
           ...current,
-          balance: nextBalance,
-          walletBalance: nextBalance,
+          balance: safeNextBalance,
+          walletBalance: safeNextBalance,
           phone: existing.phone || existing.mobile,
         };
       })
     );
 
     if (txError) throw txError;
-    if (!txRes.committed || !updatedUser) {
-      throw new Error('Unable to update user balance.');
+    if (!txRes.committed || !txRes.snapshot.exists() || !updatedUser) {
+      throw new Error(`Unable to update user balance at users/${uid}.`);
     }
 
+    const safeFinalBalance = Number(nextBalance);
     const txTitle =
       reason ||
       (input.mode === 'add'
@@ -921,21 +936,29 @@ export async function adminUpdateUserBalance(
           ? 'Admin Wallet Deduction'
           : 'Admin Balance Adjustment');
 
-    await appendTransactionRtdb(db, {
-      uid,
-      type: txType,
-      title: txTitle,
-      message: `${txTitle} (${txDelta >= 0 ? '+' : ''}₹${Math.abs(txDelta).toLocaleString('en-IN')}).`,
-      status: txDelta >= 0 ? 'approved' : 'info',
-      amount: txDelta,
-      balanceAfter: nextBalance,
-      note: reason || undefined,
-      createdAt: now,
-      ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
-    });
+    try {
+      await appendTransactionRtdb(db, {
+        uid,
+        type: txType,
+        title: txTitle,
+        message: `${txTitle} (${txDelta >= 0 ? '+' : '-'}₹${Math.abs(txDelta).toLocaleString('en-IN')}).`,
+        status: txDelta >= 0 ? 'approved' : 'info',
+        amount: Number(txDelta),
+        balanceAfter: safeFinalBalance,
+        note: reason || undefined,
+        createdAt: now,
+        ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
+      });
+    } catch (txLogErr) {
+      console.error(`Balance updated at users/${uid}, but transaction history write failed:`, txLogErr);
+    }
 
     const store = readLocalStore();
-    const finalUser = updatedUser as UserRecord;
+    const finalUser: UserRecord = {
+      ...(updatedUser as UserRecord),
+      balance: safeFinalBalance,
+      walletBalance: safeFinalBalance,
+    };
     const { uid: _omitUid, ...rest } = finalUser;
     void _omitUid;
     store.users[uid] = rest;
@@ -943,8 +966,8 @@ export async function adminUpdateUserBalance(
       uid,
       type: txType,
       title: txTitle,
-      amount: txDelta,
-      balanceAfter: nextBalance,
+      amount: Number(txDelta),
+      balanceAfter: safeFinalBalance,
       note: reason || undefined,
       createdAt: now,
       ...(txDelta > 0 ? { tokenKind: 'admin_credit' as const } : {}),
@@ -953,10 +976,11 @@ export async function adminUpdateUserBalance(
 
     return finalUser;
   } catch (err) {
+    console.error(`RTDB adminUpdateUserBalance error at users/${uid}:`, err);
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
     }
-    throw new Error(getReadableFirebaseError(err, 'Unable to update user balance.'));
+    throw new Error(getReadableFirebaseError(err, `Unable to update user balance at users/${uid}.`));
   }
 }
 

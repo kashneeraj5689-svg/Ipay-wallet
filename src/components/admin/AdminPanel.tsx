@@ -45,6 +45,7 @@ import {
   loadMoreAdminOrders,
   loadMoreAdminUsdtOrders,
   loadMoreAdminUsers,
+  subscribeAdminAppealsRealtime,
   subscribeAdminOrdersRealtime,
   subscribeAdminRealtimeData,
   subscribeAdminUsdtOrdersRealtime,
@@ -288,6 +289,20 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
           )
         );
 
+        rtdbUnsubs.push(
+          subscribeAdminAppealsRealtime(
+            (freshAppeals) => {
+              if (!active) return;
+              setAppeals(Array.isArray(freshAppeals) ? freshAppeals : []);
+            },
+            (err) => {
+              if (!active) return;
+              showToast(err.message, 'error');
+            },
+            DEFAULT_QUERY_LIMIT
+          )
+        );
+
         await fetchStaticAndAppealCollections();
       } catch (err) {
         if (active) {
@@ -339,7 +354,8 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     [appeals, extraAppeals]
   );
 
-  const hasMoreUsers = hasMoreUsersState ?? users.length >= DEFAULT_QUERY_LIMIT;
+  // All users are loaded live from /users without a 25-item cap.
+  const hasMoreUsers = false;
   const hasMoreOrders = hasMoreOrdersState ?? orders.length >= DEFAULT_QUERY_LIMIT;
   const hasMoreUsdtOrders = hasMoreUsdtState ?? usdtOrders.length >= DEFAULT_QUERY_LIMIT;
   const hasMoreMarketOrders = hasMoreMarketState ?? marketOrders.length >= DEFAULT_QUERY_LIMIT;
@@ -438,7 +454,15 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     }
   }, [loadingMoreAppeals, mergedAppeals, showToast]);
 
-  const handleSilentRefresh = useCallback(() => fetchAdminData(true), [fetchAdminData]);
+  const handleSilentRefresh = useCallback(async () => {
+    // Users, Orders, Market Orders, USDT Orders, and Appeals stay synced via live onValue listeners.
+    // Refresh only static config collections here to avoid redundant full Firestore/RTDB scans.
+    try {
+      await fetchStaticAndAppealCollections();
+    } catch (err) {
+      console.error('Admin silent refresh failed:', err);
+    }
+  }, [fetchStaticAndAppealCollections]);
   const handleGoToOrders = useCallback(() => setActiveTab('orders'), []);
 
   const pendingCount = useMemo(

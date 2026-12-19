@@ -380,12 +380,13 @@ export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): P
   try {
     let txErr: Error | null = null;
     const orderRef = ref(db, `usdtOrders/${orderId}`);
+    const preOrderSnap = await withRtdbTimeout(get(orderRef));
+    if (!preOrderSnap.exists()) {
+      throw new Error(`USDT order not found at usdtOrders/${orderId}.`);
+    }
     const orderTx = await withRtdbTimeout(
       runTransaction(orderRef, (current) => {
-        if (!current) {
-          txErr = new Error('USDT order not found.');
-          return;
-        }
+        if (current === null) return null;
         if (current.status !== 'pending') {
           txErr = new Error('This USDT order has already been processed.');
           return;
@@ -409,12 +410,14 @@ export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): P
 
     let updatedBalance = 0;
     let userErr: Error | null = null;
+    const userRef = ref(db, `users/${order.userId}`);
+    const preUserSnap = await withRtdbTimeout(get(userRef));
+    if (!preUserSnap.exists()) {
+      throw new Error(`Associated user account not found at users/${order.userId}.`);
+    }
     const userTx = await withRtdbTimeout(
-      runTransaction(ref(db, `users/${order.userId}`), (current) => {
-        if (!current) {
-          userErr = new Error('Associated user account not found.');
-          return;
-        }
+      runTransaction(userRef, (current) => {
+        if (current === null) return null;
         const userData = normalizeUserRecord(
           order.userId,
           current as Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
@@ -431,7 +434,7 @@ export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): P
       })
     );
     if (userErr) throw userErr;
-    if (!userTx.committed) {
+    if (!userTx.committed || !userTx.snapshot.exists()) {
       throw new Error('Unable to credit user wallet.');
     }
 
@@ -479,6 +482,7 @@ export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): P
       }))
     );
   } catch (err) {
+    console.error(`RTDB approveUsdtOrder error at usdtOrders/${orderId}:`, err);
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.UPDATE, `usdtOrders/${orderId}`);
     }
@@ -505,12 +509,13 @@ export async function rejectUsdtOrder(
   try {
     let txErr: Error | null = null;
     const orderRef = ref(db, `usdtOrders/${orderId}`);
+    const preOrderSnap = await withRtdbTimeout(get(orderRef));
+    if (!preOrderSnap.exists()) {
+      throw new Error(`USDT order not found at usdtOrders/${orderId}.`);
+    }
     const orderTx = await withRtdbTimeout(
       runTransaction(orderRef, (current) => {
-        if (!current) {
-          txErr = new Error('USDT order not found.');
-          return;
-        }
+        if (current === null) return null;
         if (current.status !== 'pending') {
           txErr = new Error('This USDT order has already been processed.');
           return;
@@ -577,6 +582,7 @@ export async function rejectUsdtOrder(
       }))
     );
   } catch (err) {
+    console.error(`RTDB rejectUsdtOrder error at usdtOrders/${orderId}:`, err);
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.UPDATE, `usdtOrders/${orderId}`);
     }
