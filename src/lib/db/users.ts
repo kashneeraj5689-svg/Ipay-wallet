@@ -12,10 +12,21 @@ import {
 } from 'firebase/database';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
-import { doc, getDoc, collection, getDocs, query as fsQuery, where } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  collection,
+  getDocs,
+  query as fsQuery,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
 import { getFirestoreDb } from '../firebase';
 import {
   ADMIN_MOBILE,
@@ -45,7 +56,7 @@ import {
 } from './core';
 import { syncReferralOnRegisterLocal, syncReferralOnRegisterRtdb } from './team';
 import type { TransactionType, UserRecord, UserRole, UserStatus } from '../../types/ipay';
-import { generateReferralCode, hashPassword } from '../utils';
+import { generateReferralCode, hashPassword, verifyPassword } from '../utils';
 
 function withAuthTimeout<T>(promise: Promise<T>, ms = 5000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -1033,6 +1044,155 @@ export async function adminUpdateUserPassword(
     store.users[uid].password = hashedPassword;
     store.users[uid].plainPassword = newPassword;
     writeLocalStore(store);
+  }
+
+  return {
+    password: hashedPassword,
+    plainPassword: newPassword,
+  };
+}
+
+export async function changeUserPassword(input: {
+  uid: string;
+  oldPassword: string;
+  newPassword: string;
+}): Promise<{ password: string; plainPassword: string }> {
+  const uid = input.uid;
+  const oldPassword = input.oldPassword || '';
+  const newPassword = input.newPassword || '';
+
+  if (!uid) {
+    throw new Error('User session not found. Please log in again.');
+  }
+  if (!oldPassword) {
+    throw new Error('Please enter your old password.');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('New password must be at least 6 characters long.');
+  }
+  if (newPassword.length > 128) {
+    throw new Error('New password must be 128 characters or fewer.');
+  }
+
+  await waitForAuthReady();
+  const auth = getFirebaseAuth();
+  const db = getRealtimeDb();
+  const userRef = ref(db, `users/${uid}`);
+
+  let existingRaw:
+    | (Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown })
+    | null = null;
+  try {
+    const snap = await withRtdbTimeout(get(userRef));
+    if (snap.exists()) {
+      existingRaw = snap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+        phone?: unknown;
+        balance?: unknown;
+      };
+    }
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.GET, `users/${uid}`);
+    }
+  }
+
+  if (!existingRaw) {
+    const fsFallback = await fetchFirestoreUserByUidOrMobile(uid);
+    if (fsFallback) {
+      existingRaw = fsFallback;
+    }
+  }
+
+  const currentUser = auth.currentUser;
+  const authEmail = currentUser?.email || '';
+  let verifiedByAuth = false;
+
+  if (currentUser && currentUser.uid === uid && authEmail) {
+    try {
+      const credential = EmailAuthProvider.credential(authEmail, oldPassword);
+      await withAuthTimeout(reauthenticateWithCredential(currentUser, credential), 10000);
+      verifiedByAuth = true;
+    } catch (err) {
+      const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+      if (
+        code.includes('wrong-password') ||
+        code.includes('invalid-credential') ||
+        code.includes('invalid-login-credentials')
+      ) {
+        throw new Error('Incorrect old password');
+      }
+      throw new Error(mapFirebaseAuthError(err, 'Unable to verify old password.'));
+    }
+  }
+
+  if (!verifiedByAuth) {
+    const storedPlain = typeof existingRaw?.plainPassword === 'string' ? existingRaw.plainPassword : '';
+    const storedHashed = typeof existingRaw?.password === 'string' ? existingRaw.password : '';
+    let matchesDb = false;
+    if (storedPlain) {
+      matchesDb = oldPassword === storedPlain;
+    } else if (storedHashed) {
+      matchesDb = await verifyPassword(oldPassword, storedHashed);
+    }
+    if (!matchesDb) {
+      throw new Error('Incorrect old password');
+    }
+  }
+
+  // Update password in Firebase Authentication so Login immediately uses the new password
+  if (currentUser && currentUser.uid === uid) {
+    try {
+      await withAuthTimeout(updatePassword(currentUser, newPassword), 10000);
+    } catch (err) {
+      const code = String((err as { code?: unknown })?.code || '').toLowerCase();
+      if (code.includes('weak-password')) {
+        throw new Error('New password must be at least 6 characters long.');
+      }
+      if (code.includes('requires-recent-login')) {
+        throw new Error('Please log out and sign in again before changing your password.');
+      }
+      throw new Error(mapFirebaseAuthError(err, 'Failed to update authentication password.'));
+    }
+  }
+
+  const hashedPassword = await hashPassword(newPassword);
+
+  // Update both hashed password and plainPassword in Realtime Database
+  try {
+    await withRtdbTimeout(
+      update(userRef, {
+        password: hashedPassword,
+        plainPassword: newPassword,
+      })
+    );
+  } catch (err) {
+    console.error(`RTDB changeUserPassword error at users/${uid}:`, err);
+    if (isPermissionDeniedError(err)) {
+      handleDatabaseError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+    throw new Error(getReadableFirebaseError(err, 'Failed to update password in database.'));
+  }
+
+  // Best-effort sync to named Cloud Firestore users/{uid} (allowed key: plainPassword)
+  try {
+    const fsDb = getFirestoreDb();
+    const fsDocRef = doc(fsDb, 'users', uid);
+    const fsSnap = await getDoc(fsDocRef);
+    if (fsSnap.exists()) {
+      await updateDoc(fsDocRef, {
+        plainPassword: newPassword,
+      });
+    }
+  } catch {
+    // Non-fatal if Firestore rules deny or document only exists in RTDB
+  }
+
+  const store = readLocalStore();
+  if (store.users[uid]) {
+    store.users[uid].password = hashedPassword;
+    store.users[uid].plainPassword = newPassword;
+    writeLocalStore(store);
+    saveCachedSessionUser({ uid, ...store.users[uid] });
   }
 
   return {

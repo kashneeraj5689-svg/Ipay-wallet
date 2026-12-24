@@ -39,6 +39,7 @@ export {
   adminUpdateUserBalance,
   adminUpdateUserPassword,
   captureClientIp,
+  changeUserPassword,
   ensureAdminFirebaseAuth,
   getAllUsers,
   getAllUsersWithStats,

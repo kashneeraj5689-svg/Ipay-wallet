@@ -377,6 +377,29 @@ export const AdminUsers = memo(function AdminUsers({
   const [savingPassword, setSavingPassword] = useState(false);
 
   useEffect(() => {
+    setDetailsUser((prev) => {
+      if (!prev) return prev;
+      const latest = users.find((u) => u.uid === prev.uid);
+      if (!latest) return prev;
+      if (
+        latest.plainPassword !== prev.plainPassword ||
+        latest.password !== prev.password ||
+        latest.walletBalance !== prev.walletBalance ||
+        latest.balance !== prev.balance ||
+        latest.status !== prev.status ||
+        latest.name !== prev.name ||
+        latest.usdtBalance !== prev.usdtBalance ||
+        latest.frozenBalance !== prev.frozenBalance ||
+        latest.appealHoldBalance !== prev.appealHoldBalance ||
+        latest.totalCommission !== prev.totalCommission
+      ) {
+        return latest;
+      }
+      return prev;
+    });
+  }, [users]);
+
+  useEffect(() => {
     setNewPasswordInput('');
     if (!detailsUser?.uid) {
       setLiveDetailsMethods(null);

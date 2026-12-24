@@ -7,9 +7,12 @@ import {
   ChevronRight,
   Coins,
   Copy,
+  Eye,
+  EyeOff,
   Globe,
   Headphones,
   History,
+  KeyRound,
   Landmark,
   Loader2,
   LogOut,
@@ -28,7 +31,11 @@ import type {
   UserPaymentMethods,
   UserRecord,
 } from '../types/ipay';
-import { NEW_USER_BONUS_TITLE, updateUserProfileName } from '../lib/database';
+import {
+  NEW_USER_BONUS_TITLE,
+  changeUserPassword,
+  updateUserProfileName,
+} from '../lib/database';
 import { copyText, formatDateTime, formatDecimal, formatINR, getUserDisplayId } from '../lib/utils';
 import { OrdersTab, type OrderFilterOption } from './OrdersTab';
 import { BankTab } from './BankTab';
@@ -144,6 +151,16 @@ export const MeTab = memo(function MeTab({
     () => localStorage.getItem(`ipay_2fa_${user.uid}`) === '1'
   );
 
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [oldPasswordInput, setOldPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showOldPassword, setShowOldPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+
   useEffect(() => {
     if (subViewRequest) {
       setSubView(subViewRequest.view);
@@ -188,6 +205,56 @@ export const MeTab = memo(function MeTab({
       next ? 'Google Authenticator protection enabled!' : 'Google Authenticator turned off.',
       next ? 'success' : 'info'
     );
+  };
+
+  const resetChangePasswordModal = () => {
+    setShowChangePasswordModal(false);
+    setOldPasswordInput('');
+    setNewPasswordInput('');
+    setConfirmPasswordInput('');
+    setShowOldPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    setPasswordError('');
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError('');
+
+    if (!oldPasswordInput || !newPasswordInput || !confirmPasswordInput) {
+      setPasswordError('Please fill in all password fields.');
+      return;
+    }
+    if (newPasswordInput.length < 6) {
+      setPasswordError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (newPasswordInput !== confirmPasswordInput) {
+      setPasswordError('New password and confirm password do not match.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const result = await changeUserPassword({
+        uid: user.uid,
+        oldPassword: oldPasswordInput,
+        newPassword: newPasswordInput,
+      });
+      onUserUpdated({
+        password: result.password,
+        plainPassword: result.plainPassword,
+      });
+      resetChangePasswordModal();
+      showToast('Password updated successfully!', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update password.';
+      setPasswordError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   if (subView === 'orders') {
@@ -814,6 +881,21 @@ export const MeTab = memo(function MeTab({
 
         <button
           type="button"
+          onClick={() => {
+            setPasswordError('');
+            setShowChangePasswordModal(true);
+          }}
+          className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/5 transition-colors cursor-pointer text-left"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <KeyRound className="w-4.5 h-4.5 text-[#D4AF37] shrink-0" />
+            <span className="text-sm font-bold text-white">Change Password</span>
+          </div>
+          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSubView('support')}
           className="w-full min-h-[54px] px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/5 transition-colors cursor-pointer text-left"
         >
@@ -953,6 +1035,169 @@ export const MeTab = memo(function MeTab({
                 {google2FaEnabled ? 'Disable Google Authenticator' : 'Enable Google Authenticator'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Change Password Modal */}
+      {showChangePasswordModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-[440px] glass-modal rounded-t-3xl sm:rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#D4AF37]/20 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#F3E5AB]" />
+                <h3 className="text-base font-bold text-white">Change Password</h3>
+              </div>
+              <button
+                type="button"
+                onClick={resetChangePasswordModal}
+                disabled={savingPassword}
+                className="min-h-[36px] min-w-[36px] rounded-xl glass-inset text-slate-300 hover:text-white flex items-center justify-center cursor-pointer disabled:opacity-50"
+                aria-label="Close change password modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdatePassword} className="p-5 space-y-4">
+              {passwordError && (
+                <div className="rounded-xl bg-rose-500/15 border border-rose-400/40 px-3.5 py-2.5 text-xs font-semibold text-rose-300">
+                  {passwordError}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="old-password-input"
+                  className="block text-xs font-semibold text-slate-300 mb-1.5"
+                >
+                  Old Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="old-password-input"
+                    type={showOldPassword ? 'text' : 'password'}
+                    required
+                    value={oldPasswordInput}
+                    onChange={(e) => {
+                      setOldPasswordInput(e.target.value);
+                      if (passwordError) setPasswordError('');
+                    }}
+                    placeholder="Enter your current password"
+                    autoComplete="current-password"
+                    className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl glass-inset focus:border-[#D4AF37] text-sm font-semibold text-white placeholder:text-slate-500 placeholder:font-normal focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOldPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] rounded-lg text-slate-400 hover:text-[#F3E5AB] flex items-center justify-center cursor-pointer"
+                    aria-label={showOldPassword ? 'Hide old password' : 'Show old password'}
+                  >
+                    {showOldPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-password-input"
+                  className="block text-xs font-semibold text-slate-300 mb-1.5"
+                >
+                  New Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="new-password-input"
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    maxLength={128}
+                    value={newPasswordInput}
+                    onChange={(e) => {
+                      setNewPasswordInput(e.target.value);
+                      if (passwordError) setPasswordError('');
+                    }}
+                    placeholder="Minimum 6 characters"
+                    autoComplete="new-password"
+                    className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl glass-inset focus:border-[#D4AF37] text-sm font-semibold text-white placeholder:text-slate-500 placeholder:font-normal focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] rounded-lg text-slate-400 hover:text-[#F3E5AB] flex items-center justify-center cursor-pointer"
+                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                  >
+                    {showNewPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="confirm-password-input"
+                  className="block text-xs font-semibold text-slate-300 mb-1.5"
+                >
+                  Confirm New Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="confirm-password-input"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    maxLength={128}
+                    value={confirmPasswordInput}
+                    onChange={(e) => {
+                      setConfirmPasswordInput(e.target.value);
+                      if (passwordError) setPasswordError('');
+                    }}
+                    placeholder="Re-enter your new password"
+                    autoComplete="new-password"
+                    className="w-full min-h-[44px] pl-3.5 pr-11 rounded-xl glass-inset focus:border-[#D4AF37] text-sm font-semibold text-white placeholder:text-slate-500 placeholder:font-normal focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[34px] min-w-[34px] rounded-lg text-slate-400 hover:text-[#F3E5AB] flex items-center justify-center cursor-pointer"
+                    aria-label={
+                      showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'
+                    }
+                  >
+                    {showConfirmPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={resetChangePasswordModal}
+                  disabled={savingPassword}
+                  className="min-h-[46px] rounded-full glass-inset border border-white/15 hover:border-white/30 text-sm font-bold text-slate-200 cursor-pointer disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="min-h-[46px] rounded-full gold-btn disabled:opacity-50 text-sm font-extrabold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {savingPassword ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                  {savingPassword ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
