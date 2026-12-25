@@ -38,161 +38,143 @@ export const AdminOverview = memo(function AdminOverview({
         {
           label: 'Total Users',
           value: String(totalUsers),
-          sub: `${safeUsers.filter((u) => u.status === 'active').length} active`,
+          sub: `${safeUsers.filter((u) => u.status === 'active').length} active accounts`,
           icon: Users,
-          accent: 'text-[#E5C158] bg-[#D4AF37]/15 border-[#D4AF37]/30',
+          accent: 'text-[#1E40AF] bg-blue-50',
         },
         {
-          label: 'Order Volume',
+          label: 'Total Order Volume',
           value: formatINR(totalOrderVolume),
-          sub: `${approved.length} approved`,
+          sub: `${approved.length} approved orders`,
           icon: IndianRupee,
-          accent: 'text-emerald-400 bg-emerald-500/12 border-emerald-400/25',
+          accent: 'text-[#0F172A] bg-slate-100',
         },
         {
           label: 'Pending Orders',
           value: String(pending.length),
-          sub: pending.length > 0 ? 'Needs review' : 'All caught up',
+          sub: pending.length > 0 ? 'Requires verification' : 'All caught up',
           icon: Clock,
-          accent: 'text-amber-300 bg-amber-500/12 border-amber-400/30',
+          accent: 'text-amber-700 bg-amber-50',
         },
         {
-          label: `${settings?.commissionPercent ?? 2}% Rewards Paid`,
+          label: `Total ${settings?.commissionPercent ?? 2}% Commission Distributed`,
           value: formatINR(totalCommissionDistributed),
-          sub: 'On approved buys',
+          sub: 'Credited on approved buys',
           icon: TrendingUp,
-          accent: 'text-emerald-400 bg-emerald-500/12 border-emerald-400/25',
+          accent: 'text-[#10B981] bg-emerald-50',
         },
       ],
     };
   }, [users, orders, settings?.commissionPercent]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div>
-        <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-          Dashboard Overview
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-          Real-time snapshot of volume, pending approvals, and rewards
+        <h1 className="text-xl font-bold text-[#0F172A]">Dashboard Overview</h1>
+        <p className="text-sm text-slate-500 mt-0.5">
+          Real-time snapshot of platform volume, pending approvals, and distributed rewards
         </p>
       </div>
 
-      {/* 2-Column Mobile KPI Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* KPI Grid */}
+      <div className="grid grid-cols-4 gap-4">
         {metrics.map((m) => {
           const Icon = m.icon;
           return (
             <div
               key={m.label}
-              className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-3.5 sm:p-4 flex flex-col justify-between gap-3"
+              className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col justify-between"
             >
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-400 leading-tight">
-                  {m.label}
-                </span>
-                <div
-                  className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${m.accent}`}
-                >
+              <div className="flex items-start justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-500">{m.label}</span>
+                <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${m.accent}`}>
                   <Icon className="w-4 h-4" />
                 </div>
               </div>
-              <div className="min-w-0">
-                <p className="text-lg sm:text-xl font-extrabold font-mono text-white tabular-nums truncate">
-                  {m.value}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-0.5 truncate">{m.sub}</p>
+              <div className="mt-3">
+                <p className="text-2xl font-extrabold text-[#0F172A] tabular-nums">{m.value}</p>
+                <p className="text-xs text-slate-500 mt-1">{m.sub}</p>
               </div>
             </div>
           );
         })}
       </div>
 
-      {/* Pending Verification Queue Cards */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold text-white">Pending Verification</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Orders waiting for approval or rejection
+      {/* Pending Queue Preview */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#0F172A]">Pending Verification Queue</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Orders waiting for admin approval or rejection
             </p>
           </div>
           <button
             type="button"
             onClick={onGoToOrders}
-            className="min-h-[38px] px-3.5 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E5C158] hover:brightness-110 text-[#0B0D12] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            Manage
+            Manage Orders
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {pendingOrders.length === 0 ? (
-          <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/15 px-5 py-10 text-center text-xs sm:text-sm text-slate-400">
+          <div className="px-5 py-10 text-center text-sm text-slate-500">
             No pending orders right now.
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {pendingOrders.slice(0, 6).map((order) => (
-              <div
-                key={order.orderId}
-                className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-4 space-y-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-bold text-white truncate">
-                        {order.userName}
-                      </span>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-[#F8FAFC]">
+                  <th className="py-3 px-5">User</th>
+                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4 text-right">Amount</th>
+                  <th className="py-3 px-4 text-right">Commission</th>
+                  <th className="py-3 px-4">UTR</th>
+                  <th className="py-3 px-4">Submitted</th>
+                  <th className="py-3 px-5 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {pendingOrders.slice(0, 6).map((order) => (
+                  <tr key={order.orderId} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-5">
+                      <p className="font-semibold text-[#0F172A]">{order.userName}</p>
+                      <p className="text-xs font-mono text-slate-500">{order.userMobile}</p>
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-xs">
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase border ${
-                          order.type === 'BUY'
-                            ? 'bg-[#D4AF37]/15 text-[#F3E5AB] border-[#D4AF37]/35'
-                            : 'bg-sky-500/12 text-sky-300 border-sky-400/30'
-                        }`}
+                        className={
+                          order.type === 'BUY' ? 'text-[#1E40AF]' : 'text-[#0F172A]'
+                        }
                       >
-                        {order.type === 'sell_inr' ? 'SELL INR' : order.type}
+                        {order.type}
                       </span>
-                    </div>
-                    <p className="text-xs font-mono text-slate-400 mt-0.5">
-                      {order.userMobile}
-                    </p>
-                  </div>
-                  <div className="flex flex-col items-end gap-1 shrink-0">
-                    <StatusBadge status={order.status} />
-                    {order.isLateSubmission && <LateSubmissionBadge />}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5 rounded-xl bg-[#0B0D12]/80 border border-white/6 p-3">
-                  <div>
-                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Amount
-                    </p>
-                    <p className="text-sm font-extrabold font-mono text-white tabular-nums mt-0.5">
+                    </td>
+                    <td className="py-3 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A]">
                       {formatINR(order.amount)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Commission
-                    </p>
-                    <p className="text-sm font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
+                    </td>
+                    <td className="py-3 px-4 text-right font-semibold font-mono tabular-nums text-[#10B981]">
                       {order.type === 'BUY' ? `+${formatINR(order.commissionAmount)}` : '—'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="font-mono text-slate-300 truncate">
-                    UTR: <strong className="text-white">{order.utrNumber || '—'}</strong>
-                  </span>
-                  <span className="text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
-                    {formatDateTime(order.createdAt)}
-                  </span>
-                </div>
-              </div>
-            ))}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-700">
+                      {order.utrNumber || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                      {formatDateTime(order.createdAt)}
+                    </td>
+                    <td className="py-3 px-5 text-right">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <StatusBadge status={order.status} />
+                        {order.isLateSubmission && <LateSubmissionBadge />}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

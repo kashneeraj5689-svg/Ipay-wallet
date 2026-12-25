@@ -75,7 +75,6 @@ import { ClaimMarketOrderModal } from './ClaimMarketOrderModal';
 import { LateProofModal } from './LateProofModal';
 import { AppealModal, type AppealTarget } from './AppealModal';
 import { ExpiredOrderAppealModal } from './ExpiredOrderAppealModal';
-import { BrandLogo } from './BrandLogo';
 import { SellInrModal } from './SellInrModal';
 import { VerifyReleaseModal, type VerifyReleaseTarget } from './VerifyReleaseModal';
 import type { OrderFilterOption } from './OrdersTab';
@@ -995,12 +994,9 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
 
   if (booting) {
     return (
-      <div className="min-h-screen obsidian-canvas flex flex-col items-center justify-center gap-4">
-        <BrandLogo layout="vertical" size="lg" />
-        <div className="flex items-center gap-2 text-xs font-semibold text-[#9CA3AF]">
-          <Loader2 className="w-4 h-4 text-[#D4AF37] animate-spin" />
-          <span>Loading iPay...</span>
-        </div>
+      <div className="min-h-screen obsidian-canvas flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-7 h-7 text-[#D4AF37] animate-spin" />
+        <p className="text-xs font-semibold text-[#9CA3AF]">Loading iPay...</p>
       </div>
     );
   }

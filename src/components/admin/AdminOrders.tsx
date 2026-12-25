@@ -132,7 +132,7 @@ interface QrModalPayload {
   bankSummary?: string;
 }
 
-interface AdminOrderCardProps {
+interface AdminOrderRowProps {
   order: OrderRecord;
   methods: UserPaymentMethods;
   busy: boolean;
@@ -147,7 +147,7 @@ interface AdminOrderCardProps {
   onCancel: (order: OrderRecord) => void;
 }
 
-const AdminOrderCard = memo(function AdminOrderCard({
+const AdminOrderRow = memo(function AdminOrderRow({
   order,
   methods,
   busy,
@@ -160,7 +160,7 @@ const AdminOrderCard = memo(function AdminOrderCard({
   onReject,
   onComplete,
   onCancel,
-}: AdminOrderCardProps) {
+}: AdminOrderRowProps) {
   const primaryUpi = order.payerUpiId || methods.upi[0]?.upiId || '';
   const primaryBank = methods.bank[0];
   const primaryQrUpi = methods.upi.find((u) => u.qrBase64 && isValidSafeImageUrl(u.qrBase64));
@@ -171,222 +171,224 @@ const AdminOrderCard = memo(function AdminOrderCard({
   );
 
   return (
-    <article className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-4 space-y-3.5 shadow-[0_6px_24px_-12px_rgba(0,0,0,0.75)]">
-      {/* Header: User, Type & Status */}
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm font-bold text-white truncate">{order.userName}</h3>
-            <span
-              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase border shrink-0 ${
-                order.type === 'BUY'
-                  ? 'bg-[#D4AF37]/15 text-[#F3E5AB] border-[#D4AF37]/35'
-                  : 'bg-sky-500/12 text-sky-300 border-sky-400/30'
-              }`}
-            >
-              {order.type === 'sell_inr' ? 'SELL INR' : order.type}
-            </span>
-            {order.sellerOrderId && (
-              <span className="text-[10px] font-bold text-[#E5C158] bg-[#D4AF37]/10 px-1.5 py-0.5 rounded">
-                P2P
-              </span>
-            )}
-          </div>
-          <p className="text-xs font-mono text-slate-300 mt-0.5">{order.userMobile}</p>
-          <p className="text-[11px] font-mono text-slate-500 mt-0.5 break-all">
-            {order.orderId} · {formatDateTime(order.createdAt)}
-          </p>
-        </div>
-
-        <div className="flex flex-col items-end gap-1 shrink-0">
-          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
-          {order.isLateSubmission && <LateSubmissionBadge />}
-        </div>
-      </div>
-
-      {/* Amounts Grid */}
-      <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#0B0D12]/80 border border-white/6 p-3">
-        <div className="min-w-0">
-          <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Amount
-          </p>
-          <p className="text-sm font-extrabold font-mono text-white tabular-nums mt-0.5 truncate">
-            {formatINR(order.amount)}
-          </p>
-        </div>
-        <div className="min-w-0">
-          <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Reward
-          </p>
-          <p className="text-xs sm:text-sm font-bold font-mono text-emerald-400 tabular-nums mt-0.5 truncate">
-            {order.type === 'BUY' ? `+${formatINR(order.commissionAmount)}` : '0%'}
-          </p>
-        </div>
-        <div className="min-w-0 text-right">
-          <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-            Payout
-          </p>
-          <p className="text-sm font-extrabold font-mono text-[#F3E5AB] tabular-nums mt-0.5 truncate">
-            {formatINR(order.totalPayout)}
-          </p>
-        </div>
-      </div>
-
-      {/* Key Payment Details: UTR, UPI, Bank, Proof */}
-      <div className="space-y-2 text-xs">
-        {order.utrNumber && (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0D12]/60 border border-white/6 px-3 py-2">
-            <div className="min-w-0">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
-                12-Digit UTR / Ref
-              </span>
-              <span className="font-mono font-bold text-white break-all">{order.utrNumber}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onCopy(order.utrNumber, 'UTR')}
-              className="min-h-[32px] px-2.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/30 text-[#F3E5AB] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <Copy className="w-3 h-3" />
-              Copy
-            </button>
-          </div>
+    <tr className="hover:bg-slate-50/70 align-top">
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-mono text-xs font-semibold text-[#0F172A]">{order.orderId}</p>
+        <p className="text-[11px] text-slate-500 tabular-nums mt-0.5">
+          {formatDateTime(order.createdAt)}
+        </p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <p className="font-semibold text-[#0F172A]">{order.userName}</p>
+        <p className="text-xs font-mono text-slate-500">{order.userMobile}</p>
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <span
+          className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${
+            order.type === 'BUY' ? 'bg-blue-50 text-[#1E40AF]' : 'bg-slate-100 text-[#0F172A]'
+          }`}
+        >
+          {order.type === 'sell_inr' ? 'SELL INR' : order.type}
+        </span>
+        {order.sellerOrderId && (
+          <p className="text-[10px] font-semibold text-[#1E40AF] mt-1">P2P Match</p>
         )}
-
-        {primaryUpi ? (
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0D12]/60 border border-white/6 px-3 py-2">
-            <div className="min-w-0">
-              <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
-                {order.type === 'BUY' ? 'User UPI ID' : 'Payout UPI ID'}
-                {methods.upi.length > 1 ? ` (+${methods.upi.length - 1} more)` : ''}
+        {(order.type === 'SELL' || order.type === 'sell_inr') && order.isEscrowHeld && (
+          <p className="text-[10px] font-semibold text-slate-500 mt-1">Direct Payout</p>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(order.amount)}
+      </td>
+      <td className="py-3.5 px-4 text-right font-semibold font-mono tabular-nums whitespace-nowrap">
+        {order.type === 'BUY' ? (
+          <span className="text-[#10B981]">
+            +{formatINR(order.commissionAmount)} ({order.commissionRate}%)
+          </span>
+        ) : (
+          <span className="text-slate-500 text-xs font-sans">0% (1:1 Payout)</span>
+        )}
+      </td>
+      <td className="py-3.5 px-4 text-right font-bold font-mono tabular-nums text-[#0F172A] whitespace-nowrap">
+        {formatINR(order.totalPayout)}
+      </td>
+      <td className="py-3.5 px-4 min-w-[240px]">
+        {order.type === 'BUY' ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono text-xs text-slate-700">
+                UTR: {order.utrNumber || '—'}
               </span>
-              <span className="font-mono font-semibold text-[#E5C158] break-all">{primaryUpi}</span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onCopy(primaryUpi, 'UPI ID')}
-                className="min-h-[32px] px-2.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/30 text-[#F3E5AB] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-                Copy
-              </button>
-              {primaryQrUpi && order.type !== 'BUY' && (
+              {order.utrNumber && (
                 <button
                   type="button"
-                  onClick={() =>
-                    onOpenQr({
-                      order,
-                      upiId: primaryQrUpi.upiId,
-                      holderName: primaryQrUpi.holderName,
-                      qrUrl: primaryQrUpi.qrBase64 || '',
-                      bankSummary: primaryBank
-                        ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
-                        : undefined,
-                    })
-                  }
-                  className="min-h-[32px] px-2.5 rounded-lg bg-white/8 hover:bg-white/14 border border-white/12 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  onClick={() => onCopy(order.utrNumber, 'UTR')}
+                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <QrCode className="w-3.5 h-3.5 text-[#E5C158]" />
-                  QR
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+              )}
+              {hasOrderProof && (
+                <button
+                  type="button"
+                  onClick={() => onOpenProof(order)}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-[#1E40AF]" />
+                  Proof
                 </button>
               )}
             </div>
+            {primaryUpi && (
+              <div className="flex items-center gap-1.5 text-[11px] flex-wrap">
+                <span className="text-slate-500">User UPI:</span>
+                <span className="font-mono font-semibold text-[#1E40AF]">{primaryUpi}</span>
+                <button
+                  type="button"
+                  onClick={() => onCopy(primaryUpi, 'UPI ID')}
+                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+              </div>
+            )}
           </div>
         ) : (
-          order.type !== 'BUY' && (
-            <div className="rounded-xl bg-[#0B0D12]/60 border border-white/6 px-3 py-2 text-[11px] text-slate-400">
-              No UPI Linked
-            </div>
-          )
-        )}
-
-        {order.type !== 'BUY' && (order.payoutDetails || primaryBank) && (
-          <div className="rounded-xl bg-[#0B0D12]/50 border border-white/5 px-3 py-2 space-y-0.5 text-[11px]">
+          <div className="space-y-1.5 text-xs">
             {order.payoutDetails && (
-              <p className="font-semibold text-slate-200 break-words">{order.payoutDetails}</p>
+              <p className="text-[11px] font-semibold text-[#0F172A]">{order.payoutDetails}</p>
+            )}
+            {primaryUpi ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-mono font-semibold text-[#1E40AF]">{primaryUpi}</span>
+                <button
+                  type="button"
+                  onClick={() => onCopy(primaryUpi, 'UPI ID')}
+                  className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  Copy
+                </button>
+                {methods.upi.length > 1 && (
+                  <span className="text-[10px] text-slate-500">+{methods.upi.length - 1} more</span>
+                )}
+              </div>
+            ) : (
+              <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+                No UPI Linked
+              </span>
             )}
             {primaryBank && (
-              <p className="font-mono text-slate-400 break-all">
+              <p className="text-[11px] text-slate-500 font-mono">
                 {primaryBank.bankName} · A/C {primaryBank.accountNumber} · {primaryBank.ifsc}
               </p>
             )}
+            {primaryQrUpi && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenQr({
+                    order,
+                    upiId: primaryQrUpi.upiId,
+                    holderName: primaryQrUpi.holderName,
+                    qrUrl: primaryQrUpi.qrBase64 || '',
+                    bankSummary: primaryBank
+                      ? `${primaryBank.bankName} · A/C ${primaryBank.accountNumber} · ${primaryBank.ifsc}`
+                      : undefined,
+                  })
+                }
+                className="min-h-[28px] px-2 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <QrCode className="w-3 h-3" />
+                View QR
+              </button>
+            )}
           </div>
         )}
-      </div>
-
-      {/* Bottom Action Bar */}
-      <div className="pt-2 border-t border-white/8 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onInspect(order)}
-          className="flex-1 min-w-[92px] min-h-[40px] px-3 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Eye className="w-3.5 h-3.5 text-[#E5C158]" />
-          Inspect
-        </button>
-
-        {hasOrderProof && (
+      </td>
+      <td className="py-3.5 px-4 whitespace-nowrap">
+        <div className="inline-flex items-center gap-1.5">
+          <StatusBadge status={order.status} appealStatus={order.appealStatus} />
+          {order.isLateSubmission && <LateSubmissionBadge />}
+        </div>
+      </td>
+      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+        <div className="inline-flex items-center justify-end gap-1.5">
           <button
             type="button"
-            onClick={() => onOpenProof(order)}
-            className="flex-1 min-w-[92px] min-h-[40px] px-3 rounded-xl bg-[#D4AF37]/14 hover:bg-[#D4AF37]/24 border border-[#D4AF37]/35 text-[#F3E5AB] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            onClick={() => onInspect(order)}
+            className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+            title="Inspect order & linked UPIs"
           >
-            <ImageIcon className="w-3.5 h-3.5 text-[#E5C158]" />
-            Proof
+            <Eye className="w-3.5 h-3.5" />
+            Inspect
           </button>
-        )}
 
-        {isActionableStatus(order.status) ? (
-          <div className="w-full grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              disabled={busy || hasAnyProcessing}
-              onClick={() => onApprove(order)}
-              className="col-span-2 min-h-[42px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-[#062216] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              {busy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4" />
-              )}
-              {order.status === 'payment_submitted' ? 'Approve & Release' : 'Approve'}
-            </button>
-            <button
-              type="button"
-              disabled={busy || hasAnyProcessing}
-              onClick={() => onReject(order)}
-              className="min-h-[42px] px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 disabled:opacity-50 disabled:cursor-not-allowed text-rose-300 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <XCircle className="w-3.5 h-3.5" />
-              Reject
-            </button>
-            <button
-              type="button"
-              disabled={busy || hasAnyProcessing}
-              onClick={() => onCancel(order)}
-              className="col-span-3 min-h-[38px] px-3 rounded-xl bg-amber-500/12 hover:bg-amber-500/22 border border-amber-400/30 disabled:opacity-50 disabled:cursor-not-allowed text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              Cancel Order (Refund Escrow)
-            </button>
-          </div>
-        ) : order.status === 'approved' ? (
-          <button
-            type="button"
-            disabled={busy || hasAnyProcessing}
-            onClick={() => onComplete(order)}
-            className="w-full min-h-[42px] px-3 rounded-xl bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/35 disabled:opacity-50 text-emerald-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-            Mark Complete
-          </button>
-        ) : order.status === 'under_appeal' ? (
-          <span className="w-full text-center text-[11px] text-rose-300 font-semibold py-1">
-            Resolve in Appeals Tab
-          </span>
-        ) : null}
-      </div>
-    </article>
+          {isActionableStatus(order.status) ? (
+            <>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onApprove(order)}
+                className="min-h-[34px] px-3 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {busy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                {order.status === 'payment_submitted' ? 'Approve & Release' : 'Approve'}
+              </button>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onReject(order)}
+                className="min-h-[34px] px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 disabled:cursor-not-allowed text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                Reject
+              </button>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onCancel(order)}
+                className="min-h-[34px] px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 disabled:cursor-not-allowed text-amber-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                title="Cancel order and refund held escrow if applicable"
+              >
+                Cancel
+              </button>
+            </>
+          ) : order.status === 'approved' ? (
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-emerald-700">Approved</span>
+              <button
+                type="button"
+                disabled={busy || hasAnyProcessing}
+                onClick={() => onComplete(order)}
+                className="min-h-[30px] px-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 disabled:opacity-50 text-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {busy && <Loader2 className="w-3 h-3 animate-spin" />}
+                Mark Complete
+              </button>
+            </div>
+          ) : order.status === 'under_appeal' ? (
+            <span className="text-xs text-rose-600 font-semibold">Resolve in Appeals</span>
+          ) : order.status === 'expired' ? (
+            <span className="text-xs text-rose-600 font-medium">Awaiting Proof</span>
+          ) : order.status === 'completed' ? (
+            <span className="text-xs font-semibold text-emerald-700">Completed</span>
+          ) : order.status === 'rejected' ? (
+            <span className="text-xs font-semibold text-red-600">Rejected</span>
+          ) : order.status === 'cancelled' ? (
+            <span className="text-xs font-semibold text-slate-500">Cancelled</span>
+          ) : (
+            <span className="text-xs text-slate-400">Processed</span>
+          )}
+        </div>
+      </td>
+    </tr>
   );
 });
 
@@ -624,194 +626,209 @@ export const AdminOrders = memo(function AdminOrders({
     lazyProofUrl;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-end justify-between gap-2">
-        <div>
-          <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-            Live Orders
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Verify UTR proofs, UPI IDs &amp; settle payouts
-          </p>
-        </div>
-        <span className="text-xs font-mono font-bold text-[#F3E5AB] bg-[#12151E] border border-[#D4AF37]/25 px-2.5 py-1 rounded-lg tabular-nums shrink-0">
-          {filteredWithMethods.length}
-        </span>
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-bold text-[#0F172A]">Live Orders Management</h1>
+        <p className="text-sm text-slate-500 mt-0.5">
+          Verify UTR payment screenshots, inspect user UPI/bank details, and settle withdrawal requests
+        </p>
       </div>
 
       {/* Filters & Search */}
-      <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-3 space-y-2.5">
-        <div className="relative w-full">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-row items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex flex-wrap p-1 bg-slate-100 rounded-xl">
+            {(
+              [
+                'all',
+                'pending',
+                'payment_submitted',
+                'under_appeal',
+                'approved',
+                'completed',
+                'rejected',
+                'expired',
+              ] as const
+            ).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold capitalize transition-colors cursor-pointer whitespace-nowrap ${
+                  statusFilter === st
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F172A]'
+                }`}
+              >
+                {st.replace('_', ' ')}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex p-1 bg-slate-100 rounded-xl">
+            {(['all', 'BUY', 'SELL', 'sell_inr'] as const).map((tp) => (
+              <button
+                key={tp}
+                type="button"
+                onClick={() => setTypeFilter(tp)}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  typeFilter === tp
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F172A]'
+                }`}
+              >
+                {tp === 'all' ? 'All Types' : tp === 'sell_inr' ? 'SELL INR' : tp}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="relative w-72 shrink-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search name, mobile, UTR, UPI, ID..."
-            className="w-full min-h-[42px] pl-9 pr-3.5 rounded-xl border border-[#D4AF37]/20 bg-[#0B0D12] text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4AF37]"
+            className="w-full min-h-[40px] pl-9 pr-4 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
           />
-        </div>
-
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {(
-            [
-              'all',
-              'pending',
-              'payment_submitted',
-              'under_appeal',
-              'approved',
-              'completed',
-              'rejected',
-              'expired',
-            ] as const
-          ).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`min-h-[34px] px-3 rounded-lg text-[11px] font-bold capitalize transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
-                statusFilter === st
-                  ? 'bg-[#D4AF37]/20 border-[#D4AF37]/60 text-[#F3E5AB]'
-                  : 'bg-[#0B0D12] border-white/8 text-slate-400 hover:text-white'
-              }`}
-            >
-              {st.replace('_', ' ')}
-            </button>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-4 gap-1.5">
-          {(['all', 'BUY', 'SELL', 'sell_inr'] as const).map((tp) => (
-            <button
-              key={tp}
-              type="button"
-              onClick={() => setTypeFilter(tp)}
-              className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap border ${
-                typeFilter === tp
-                  ? 'bg-[#E5C158] border-[#E5C158] text-[#0B0D12]'
-                  : 'bg-[#0B0D12] border-white/8 text-slate-400 hover:text-white'
-              }`}
-            >
-              {tp === 'all' ? 'All' : tp === 'sell_inr' ? 'Sell INR' : tp}
-            </button>
-          ))}
         </div>
       </div>
 
-      {/* Orders Card List */}
-      {filteredWithMethods.length === 0 ? (
-        <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/15 px-5 py-12 text-center text-xs sm:text-sm text-slate-400">
-          No matching orders found.
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filteredWithMethods.map(({ order, methods }) => (
-            <AdminOrderCard
-              key={order.orderId}
-              order={order}
-              methods={methods}
-              busy={processingId === order.orderId}
-              hasAnyProcessing={processingId !== null}
-              onCopy={handleCopy}
-              onOpenProof={setProofOrder}
-              onInspect={setInspectOrder}
-              onOpenQr={setUserQrModal}
-              onApprove={handleApprove}
-              onReject={handleReject}
-              onComplete={handleComplete}
-              onCancel={handleCancel}
-            />
-          ))}
-        </div>
-      )}
+      {/* Orders Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        {filteredWithMethods.length === 0 ? (
+          <div className="px-5 py-12 text-center text-sm text-slate-500">
+            No matching orders found.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-[#F8FAFC]">
+                  <th className="py-3.5 px-4">Order &amp; Time</th>
+                  <th className="py-3.5 px-4">User</th>
+                  <th className="py-3.5 px-4">Type</th>
+                  <th className="py-3.5 px-4 text-right">Amount</th>
+                  <th className="py-3.5 px-4 text-right">Commission</th>
+                  <th className="py-3.5 px-4 text-right">Payout</th>
+                  <th className="py-3.5 px-4">UTR / Payout &amp; Linked UPI</th>
+                  <th className="py-3.5 px-4">Status</th>
+                  <th className="py-3.5 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredWithMethods.map(({ order, methods }) => (
+                  <AdminOrderRow
+                    key={order.orderId}
+                    order={order}
+                    methods={methods}
+                    busy={processingId === order.orderId}
+                    hasAnyProcessing={processingId !== null}
+                    onCopy={handleCopy}
+                    onOpenProof={setProofOrder}
+                    onInspect={setInspectOrder}
+                    onOpenQr={setUserQrModal}
+                    onApprove={handleApprove}
+                    onReject={handleReject}
+                    onComplete={handleComplete}
+                    onCancel={handleCancel}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
-      {hasMoreOrders && onLoadMoreOrders && (
-        <div className="flex justify-center pt-1">
-          <button
-            type="button"
-            onClick={onLoadMoreOrders}
-            disabled={loadingMoreOrders}
-            className="min-h-[42px] px-5 rounded-xl bg-[#12151E] hover:bg-[#191D29] border border-[#D4AF37]/30 disabled:opacity-60 text-xs font-bold text-[#F3E5AB] inline-flex items-center gap-2 cursor-pointer"
-          >
-            {loadingMoreOrders ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5C158]" />
-                Loading older orders...
-              </>
-            ) : (
-              'Load More Orders'
-            )}
-          </button>
-        </div>
-      )}
+        {hasMoreOrders && onLoadMoreOrders && (
+          <div className="p-3.5 border-t border-slate-200 bg-[#F8FAFC] flex justify-center">
+            <button
+              type="button"
+              onClick={onLoadMoreOrders}
+              disabled={loadingMoreOrders}
+              className="min-h-[38px] px-5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-2 cursor-pointer"
+            >
+              {loadingMoreOrders ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1E40AF]" />
+                  Loading older orders...
+                </>
+              ) : (
+                'Load More Orders'
+              )}
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Inspect Order + User Linked UPI & Bank Modal */}
       {inspectOrder && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-          <div className="w-full max-w-xl bg-[#12151E] rounded-2xl border border-[#D4AF37]/30 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col text-white">
-            <div className="px-4 sm:px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0B0D12] shrink-0">
-              <div className="min-w-0">
-                <h3 className="text-sm sm:text-base font-bold text-[#F3E5AB]">
-                  Order &amp; Payout Details
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-3 sm:p-4">
+          <div className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-[#F8FAFC] shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  Order &amp; Payout Inspection
                 </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5 font-mono truncate">
+                <p className="text-xs text-slate-500 mt-0.5 font-mono">
                   {inspectOrder.orderId} · {inspectOrder.userName} ({inspectOrder.userMobile})
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setInspectOrder(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/15 flex items-center justify-center text-slate-200 cursor-pointer shrink-0"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
                 aria-label="Close inspect modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-4 overflow-y-auto space-y-3.5 text-xs">
-              <div className="rounded-xl bg-[#0B0D12]/80 border border-white/8 p-3.5 grid grid-cols-3 gap-2.5">
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Summary */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
                 <div>
-                  <p className="text-slate-400 text-[10px] uppercase">Type</p>
-                  <p className="font-bold text-white mt-0.5">
+                  <p className="text-slate-500 text-[11px]">Type</p>
+                  <p className="font-bold text-[#0F172A] mt-0.5">
                     {inspectOrder.type === 'sell_inr' ? 'SELL INR' : inspectOrder.type}
                   </p>
                 </div>
                 <div>
-                  <p className="text-slate-400 text-[10px] uppercase">Amount</p>
-                  <p className="font-bold font-mono text-white mt-0.5">
+                  <p className="text-slate-500 text-[11px]">Amount</p>
+                  <p className="font-bold font-mono text-[#0F172A] mt-0.5">
                     {formatINR(inspectOrder.amount)}
                   </p>
                 </div>
-                <div className="text-right">
-                  <p className="text-slate-400 text-[10px] uppercase">Payout</p>
-                  <p className="font-bold font-mono text-emerald-400 mt-0.5">
+                <div>
+                  <p className="text-slate-500 text-[11px]">Total Payout</p>
+                  <p className="font-bold font-mono text-[#10B981] mt-0.5">
                     {formatINR(inspectOrder.totalPayout)}
                   </p>
                 </div>
                 {inspectOrder.utrNumber && (
-                  <div className="col-span-3 flex items-center justify-between gap-2 pt-2.5 border-t border-white/8">
-                    <span className="font-mono text-white break-all">
-                      <strong className="text-slate-400">UTR:</strong> {inspectOrder.utrNumber}
+                  <div className="col-span-2 sm:col-span-3 flex items-center justify-between gap-2 pt-2 border-t border-slate-200">
+                    <span className="font-mono text-[#0F172A]">
+                      <strong>UTR / Ref:</strong> {inspectOrder.utrNumber}
                     </span>
                     <button
                       type="button"
                       onClick={() => void handleCopy(inspectOrder.utrNumber, 'UTR')}
-                      className="min-h-[30px] px-2.5 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#F3E5AB] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      className="px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
-                      Copy
+                      Copy UTR
                     </button>
                   </div>
                 )}
                 {(inspectOrder.payerUpiId || inspectOrder.payoutDetails) && (
-                  <div className="col-span-3 pt-2.5 border-t border-white/8 space-y-1">
-                    <p className="text-slate-400 text-[10px] uppercase">Selected Payout</p>
+                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-slate-200 space-y-1">
+                    <p className="text-slate-500 text-[11px]">Order Selected Payout</p>
                     {inspectOrder.payoutDetails && (
-                      <p className="font-semibold text-slate-200">{inspectOrder.payoutDetails}</p>
+                      <p className="font-semibold text-[#0F172A]">{inspectOrder.payoutDetails}</p>
                     )}
                     {inspectOrder.payerUpiId && (
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-bold text-[#E5C158] break-all">
+                        <span className="font-mono font-bold text-[#1E40AF]">
                           {inspectOrder.payerUpiId}
                         </span>
                         <button
@@ -819,65 +836,69 @@ export const AdminOrders = memo(function AdminOrders({
                           onClick={() =>
                             void handleCopy(inspectOrder.payerUpiId || '', 'Selected UPI ID')
                           }
-                          className="min-h-[30px] px-2.5 rounded-lg bg-[#E5C158] text-[#0B0D12] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          className="px-2 py-1 rounded bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Copy className="w-3 h-3" />
-                          Copy
+                          Copy UPI
                         </button>
                       </div>
                     )}
                   </div>
                 )}
                 {(inspectOrder.appealReason || inspectOrder.appealStatus === 'pending') && (
-                  <div className="col-span-3 border border-amber-400/35 bg-amber-500/10 rounded-lg p-2.5 space-y-1">
-                    <p className="text-amber-300 font-bold text-[11px]">
+                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-amber-200 bg-amber-50/70 rounded-lg p-2.5 space-y-1">
+                    <p className="text-amber-800 font-bold text-[11px]">
                       Appeal Status: {inspectOrder.appealStatus || 'Under Review'}
                     </p>
                     {inspectOrder.appealReason && (
-                      <p className="text-slate-200 text-xs">{inspectOrder.appealReason}</p>
+                      <p className="text-slate-700 text-xs">{inspectOrder.appealReason}</p>
                     )}
                     {inspectOrder.appealedAt && (
-                      <p className="text-[11px] text-slate-400">
-                        Appealed: {formatDateTime(inspectOrder.appealedAt)}
+                      <p className="text-[11px] text-slate-500">
+                        Appealed at: {formatDateTime(inspectOrder.appealedAt)}
                       </p>
                     )}
                   </div>
                 )}
               </div>
 
-              {/* Linked UPIs */}
-              <div className="rounded-xl bg-[#0B0D12]/60 border border-[#D4AF37]/20 p-3.5 space-y-2">
-                <p className="font-bold text-[#F3E5AB] text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
-                  <CreditCard className="w-3.5 h-3.5 text-[#E5C158]" />
-                  Linked UPI ({inspectMethods.upi.length})
+              {/* User's Linked / Saved UPIs */}
+              <div className="rounded-xl bg-blue-50/50 border border-blue-200 p-4 space-y-2.5">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#1E40AF]" />
+                  User Linked / Saved UPI ({inspectMethods.upi.length})
                 </p>
+
                 {inspectMethods.upi.length === 0 ? (
-                  <p className="text-slate-400">No UPI Linked</p>
+                  <p className="text-slate-500 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    No UPI Linked
+                  </p>
                 ) : (
                   <div className="space-y-2">
                     {inspectMethods.upi.map((upiItem) => (
                       <div
                         key={upiItem.id || upiItem.upiId}
-                        className="rounded-xl bg-[#12151E] border border-white/8 p-3 flex flex-col gap-2"
+                        className="rounded-xl bg-white border border-blue-200/80 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-[#E5C158] break-all">
+                            <span className="font-mono font-bold text-[#1E40AF] break-all">
                               {upiItem.upiId}
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-[#D4AF37]/15 text-[#F3E5AB] text-[10px] font-bold uppercase">
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1E40AF] text-[10px] font-bold uppercase">
                               {upiItem.upiApp || 'UPI'}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-400 mt-0.5">
+                          <p className="text-[11px] text-slate-600 mt-0.5">
                             Holder: {upiItem.holderName || inspectOrder.userName}
                           </p>
                         </div>
-                        <div className="flex items-center gap-2">
+
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
                             onClick={() => void handleCopy(upiItem.upiId, 'UPI ID')}
-                            className="min-h-[34px] px-3 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#F3E5AB] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#1E40AF] hover:bg-[#1E3A8A] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Copy className="w-3 h-3" />
                             Copy UPI
@@ -893,9 +914,9 @@ export const AdminOrders = memo(function AdminOrders({
                                   qrUrl: upiItem.qrBase64 || '',
                                 })
                               }
-                              className="min-h-[34px] px-3 rounded-lg bg-white/8 border border-white/12 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="min-h-[32px] px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <QrCode className="w-3 h-3 text-[#E5C158]" />
+                              <QrCode className="w-3 h-3" />
                               QR
                             </button>
                           )}
@@ -906,44 +927,44 @@ export const AdminOrders = memo(function AdminOrders({
                 )}
               </div>
 
-              {/* Saved Bank Accounts */}
-              <div className="rounded-xl bg-[#0B0D12]/60 border border-white/8 p-3.5 space-y-2">
-                <p className="font-bold text-slate-200 text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                  Saved Banks ({inspectMethods.bank.length})
+              {/* User's Saved Bank Accounts */}
+              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
+                <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider inline-flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-slate-600" />
+                  Saved Bank Accounts ({inspectMethods.bank.length})
                 </p>
                 {inspectMethods.bank.length === 0 ? (
-                  <p className="text-slate-500 italic">No bank account linked.</p>
+                  <p className="text-slate-400 italic">No bank account linked.</p>
                 ) : (
                   <div className="space-y-2">
                     {inspectMethods.bank.map((b) => (
                       <div
                         key={b.id || b.accountNumber}
-                        className="rounded-xl bg-[#12151E] border border-white/8 p-3 space-y-1.5"
+                        className="rounded-xl bg-white border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-2 gap-1.5"
                       >
-                        <p className="text-slate-200">
-                          <strong className="text-slate-400">Holder:</strong> {b.accountHolder}
+                        <p className="text-slate-700">
+                          <strong>Holder:</strong> {b.accountHolder}
                         </p>
-                        <p className="text-slate-200">
-                          <strong className="text-slate-400">Bank:</strong> {b.bankName}
+                        <p className="text-slate-700">
+                          <strong>Bank:</strong> {b.bankName}
                         </p>
-                        <div className="flex items-center justify-between gap-2 font-mono text-white">
-                          <span className="break-all">A/C: {b.accountNumber}</span>
+                        <div className="flex items-center justify-between gap-2 font-mono text-slate-700">
+                          <span>A/C: {b.accountNumber}</span>
                           <button
                             type="button"
                             onClick={() => void handleCopy(b.accountNumber, 'Account Number')}
-                            className="px-2 py-1 rounded bg-white/8 text-slate-200 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Copy className="w-2.5 h-2.5" />
                             Copy
                           </button>
                         </div>
-                        <div className="flex items-center justify-between gap-2 font-mono text-white">
+                        <div className="flex items-center justify-between gap-2 font-mono text-slate-700">
                           <span>IFSC: {b.ifsc}</span>
                           <button
                             type="button"
                             onClick={() => void handleCopy(b.ifsc, 'IFSC')}
-                            className="px-2 py-1 rounded bg-white/8 text-slate-200 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                            className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-sans font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Copy className="w-2.5 h-2.5" />
                             Copy
@@ -958,49 +979,52 @@ export const AdminOrders = memo(function AdminOrders({
               {(inspectOrder.hasProof || isValidSafeImageUrl(resolvedProofUrl) || loadingProof) && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-slate-200 text-[11px] uppercase tracking-wider">
-                      Payment Proof
+                    <p className="font-bold text-[#0F172A] text-xs uppercase tracking-wider">
+                      Submitted Proof Screenshot
                     </p>
                     {isValidSafeImageUrl(resolvedProofUrl) && (
                       <button
                         type="button"
                         onClick={() => setInspectLightboxOpen(true)}
-                        className="text-[11px] font-semibold text-[#E5C158] hover:underline cursor-pointer"
+                        className="text-[11px] font-semibold text-[#1E40AF] hover:underline cursor-pointer"
                       >
-                        Full Screen
+                        Full Screen / Zoom
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center justify-center rounded-xl border border-white/10 bg-[#0B0D12] p-3">
+                  <div className="flex items-center justify-center rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
                     {loadingProof ? (
-                      <div className="py-10 flex items-center gap-2 text-xs text-slate-400">
-                        <Loader2 className="w-4 h-4 animate-spin text-[#E5C158]" />
+                      <div className="py-10 flex items-center gap-2 text-xs text-slate-500">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#1E40AF]" />
                         Loading proof screenshot...
                       </div>
                     ) : isValidSafeImageUrl(resolvedProofUrl) ? (
                       <button
                         type="button"
                         onClick={() => setInspectLightboxOpen(true)}
-                        className="group relative rounded-lg overflow-hidden cursor-zoom-in"
+                        className="group relative rounded-lg overflow-hidden cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-[#1E40AF]"
+                        title="Click to open full-screen zoom viewer"
                       >
                         <img
                           src={resolvedProofUrl}
                           alt={`Proof for ${inspectOrder.orderId}`}
-                          className="max-h-[45vh] w-auto object-contain rounded-lg"
+                          className="max-h-[45vh] w-auto object-contain rounded-lg transition-opacity group-hover:opacity-90"
                         />
-                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold">
-                          Tap to Zoom
+                        <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold opacity-90 group-hover:opacity-100">
+                          Click to Zoom
                         </span>
                       </button>
                     ) : (
-                      <p className="py-6 text-xs text-slate-500">No proof screenshot available.</p>
+                      <p className="py-6 text-xs text-slate-400">
+                        No proof screenshot available.
+                      </p>
                     )}
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="p-3.5 border-t border-white/10 flex flex-wrap items-center justify-end gap-2 bg-[#0B0D12] shrink-0">
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-white shrink-0">
               {isActionableStatus(inspectOrder.status) && (
                 <>
                   <button
@@ -1010,9 +1034,9 @@ export const AdminOrders = memo(function AdminOrders({
                       await handleCancel(inspectOrder);
                       setInspectOrder(null);
                     }}
-                    className="min-h-[40px] px-3 rounded-xl bg-amber-500/15 border border-amber-400/35 disabled:opacity-50 text-amber-300 text-xs font-semibold cursor-pointer"
+                    className="min-h-[38px] px-4 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 disabled:opacity-50 text-amber-800 text-xs font-semibold cursor-pointer"
                   >
-                    Cancel
+                    Cancel Order
                   </button>
                   <button
                     type="button"
@@ -1021,9 +1045,9 @@ export const AdminOrders = memo(function AdminOrders({
                       await handleReject(inspectOrder);
                       setInspectOrder(null);
                     }}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-rose-500/15 border border-rose-400/35 disabled:opacity-50 text-rose-300 text-xs font-bold cursor-pointer"
+                    className="min-h-[38px] px-4 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 text-red-700 text-xs font-semibold cursor-pointer"
                   >
-                    Reject
+                    Reject Order
                   </button>
                   <button
                     type="button"
@@ -1032,11 +1056,9 @@ export const AdminOrders = memo(function AdminOrders({
                       await handleApprove(inspectOrder);
                       setInspectOrder(null);
                     }}
-                    className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#062216] text-xs font-extrabold cursor-pointer"
+                    className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                   >
-                    {inspectOrder.status === 'payment_submitted'
-                      ? 'Approve & Release'
-                      : 'Approve'}
+                    {inspectOrder.status === 'payment_submitted' ? 'Approve & Release' : 'Approve Order'}
                   </button>
                 </>
               )}
@@ -1048,7 +1070,7 @@ export const AdminOrders = memo(function AdminOrders({
                     await handleComplete(inspectOrder);
                     setInspectOrder(null);
                   }}
-                  className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#062216] text-xs font-extrabold cursor-pointer"
+                  className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
                   Mark Complete
                 </button>
@@ -1056,7 +1078,7 @@ export const AdminOrders = memo(function AdminOrders({
               <button
                 type="button"
                 onClick={() => setInspectOrder(null)}
-                className="min-h-[40px] px-4 rounded-xl border border-white/15 bg-white/6 hover:bg-white/12 text-xs font-semibold text-white cursor-pointer"
+                className="min-h-[38px] px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Close
               </button>
@@ -1115,7 +1137,7 @@ export const AdminOrders = memo(function AdminOrders({
                   await handleReject(proofOrder);
                   setProofOrder(null);
                 }}
-                className="min-h-[40px] px-4 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 disabled:opacity-50 text-rose-200 text-xs font-bold cursor-pointer"
+                className="min-h-[38px] px-4 rounded-xl bg-red-600/20 hover:bg-red-600/35 border border-red-400/40 disabled:opacity-50 text-red-200 text-xs font-semibold cursor-pointer"
               >
                 Reject Order
               </button>
@@ -1126,7 +1148,7 @@ export const AdminOrders = memo(function AdminOrders({
                   await handleApprove(proofOrder);
                   setProofOrder(null);
                 }}
-                className="min-h-[40px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#062216] text-xs font-extrabold cursor-pointer"
+                className="min-h-[38px] px-4 rounded-xl bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
                 Approve &amp; Credit {formatINR(proofOrder.totalPayout)}
               </button>
@@ -1135,23 +1157,23 @@ export const AdminOrders = memo(function AdminOrders({
         }
       />
 
-      {/* User Payout QR Modal */}
+      {/* User Payout QR Modal for SELL / Withdraw Orders */}
       {userQrModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#12151E] rounded-2xl border border-[#D4AF37]/30 shadow-2xl overflow-hidden text-white">
-            <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0B0D12]">
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-[#F3E5AB]">User Payout QR</h3>
-                <div className="flex items-center gap-2 mt-0.5 flex-wrap text-xs text-slate-400">
+                <h3 className="text-base font-bold text-[#0F172A]">Verify User Payout QR</h3>
+                <div className="flex items-center gap-2 mt-0.5 flex-wrap text-xs text-slate-500">
                   <span>{userQrModal.order.userName} ·</span>
-                  <span className="font-mono font-semibold text-[#E5C158] break-all">
+                  <span className="font-mono font-semibold text-[#1E40AF]">
                     {userQrModal.upiId || 'No UPI ID'}
                   </span>
                   {userQrModal.upiId && (
                     <button
                       type="button"
                       onClick={() => void handleCopy(userQrModal.upiId, 'UPI ID')}
-                      className="px-2 py-0.5 rounded bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[#F3E5AB] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      className="px-1.5 py-0.5 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#1E40AF] text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-2.5 h-2.5" />
                       Copy
@@ -1162,23 +1184,23 @@ export const AdminOrders = memo(function AdminOrders({
               <button
                 type="button"
                 onClick={() => setUserQrModal(null)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-white/8 hover:bg-white/15 flex items-center justify-center text-slate-200 cursor-pointer shrink-0"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer shrink-0"
                 aria-label="Close user QR modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-4 space-y-3">
+            <div className="p-4 bg-[#F8FAFC] space-y-3">
               {(userQrModal.holderName || userQrModal.bankSummary) && (
-                <div className="rounded-xl bg-[#0B0D12] border border-white/8 p-3 text-xs space-y-1">
+                <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs space-y-1">
                   {userQrModal.holderName && (
-                    <p className="font-semibold text-white">Holder: {userQrModal.holderName}</p>
+                    <p className="font-semibold text-[#0F172A]">
+                      Holder: {userQrModal.holderName}
+                    </p>
                   )}
                   {userQrModal.bankSummary && (
-                    <p className="text-slate-400 font-mono text-[11px] break-all">
-                      {userQrModal.bankSummary}
-                    </p>
+                    <p className="text-slate-600 font-mono text-[11px]">{userQrModal.bankSummary}</p>
                   )}
                 </div>
               )}
@@ -1187,7 +1209,7 @@ export const AdminOrders = memo(function AdminOrders({
                 <img
                   src={userQrModal.qrUrl}
                   alt={`Payout QR for ${userQrModal.order.userName}`}
-                  className="max-h-[55vh] w-auto object-contain rounded-xl border border-[#D4AF37]/25 bg-white p-2"
+                  className="max-h-[55vh] w-auto object-contain rounded-xl border border-slate-200 bg-white p-2"
                 />
               </div>
             </div>

@@ -171,8 +171,8 @@ export function AdminScreenshotLightbox({
       aria-label={title}
     >
       {/* Top Toolbar */}
-      <div className="px-3 sm:px-6 py-3 border-b border-white/15 bg-black/85 flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 shrink-0">
-        <div className="min-w-0 flex-1 basis-[200px]">
+      <div className="px-4 sm:px-6 py-3 border-b border-white/15 bg-black/80 flex items-center justify-between gap-4 shrink-0">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-3 flex-wrap">
             <h3 className="text-sm sm:text-base font-bold text-white truncate">{title}</h3>
             {subtitle && (
