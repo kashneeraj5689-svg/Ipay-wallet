@@ -327,10 +327,11 @@ export async function createSellOrder(input: {
   newWalletBalance: number;
   newFrozenBalance: number;
 }> {
-  const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Please enter a valid sell amount.');
+  const rawAmount = Number(input.amount);
+  if (!Number.isFinite(rawAmount) || !Number.isInteger(rawAmount) || rawAmount < 100 || rawAmount % 100 !== 0) {
+    throw new Error('Please enter an amount in multiples of ₹100 (e.g., 300, 400, 500)');
   }
+  const amount = rawAmount;
 
   const commissionRate = Number(input.commissionRate ?? 4);
   const commissionAmount = Math.round((amount * commissionRate) / 100);
@@ -505,13 +506,11 @@ export async function createSellInrOrder(input: {
   newWalletBalance: number;
   newFrozenBalance: number;
 }> {
-  const amount = Math.round(Number(input.amount));
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw new Error('Please enter a valid sell amount.');
+  const rawAmount = Number(input.amount);
+  if (!Number.isFinite(rawAmount) || !Number.isInteger(rawAmount) || rawAmount < 100 || rawAmount % 100 !== 0) {
+    throw new Error('Please enter an amount in multiples of ₹100 (e.g., 300, 400, 500)');
   }
-  if (amount < 100) {
-    throw new Error('Minimum Sell INR amount is ₹100.');
-  }
+  const amount = rawAmount;
 
   const commissionRate = 4;
   const commissionAmount = Math.round((amount * commissionRate) / 100);

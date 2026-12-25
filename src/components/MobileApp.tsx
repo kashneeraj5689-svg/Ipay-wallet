@@ -1451,6 +1451,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             user={user}
             paymentMethods={paymentMethods}
             bankAccount={bankAccount}
+            maxOrderAmount={settings.maxOrderAmount}
             onSuccess={(newOrder, newWallet, newFrozen) => {
               setUser((prev) =>
                 prev

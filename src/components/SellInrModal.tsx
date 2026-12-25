@@ -33,6 +33,7 @@ interface SellInrModalProps {
   user: UserRecord;
   paymentMethods: UserPaymentMethods;
   bankAccount?: BankAccount | null;
+  maxOrderAmount?: number;
   onSuccess: (order: OrderRecord, newWallet: number, newFrozen: number) => void;
   onOpenAddPayment: () => void;
 }
@@ -63,6 +64,7 @@ export function SellInrModal({
   user,
   paymentMethods,
   bankAccount,
+  maxOrderAmount,
   onSuccess,
   onOpenAddPayment,
 }: SellInrModalProps) {
@@ -155,13 +157,51 @@ export function SellInrModal({
   const activeOption =
     options.find((o) => o.id === selectedOptionId) || options[0] || null;
 
-  const currentAmount = Number(amountStr) || 0;
+  const hasMaxLimit = Number.isFinite(Number(maxOrderAmount)) && Number(maxOrderAmount) > 0;
+  const maxAllowed = hasMaxLimit
+    ? Math.min(availableBalance, Number(maxOrderAmount))
+    : availableBalance;
+  const maxMultipleOf100 = Math.floor(maxAllowed / 100) * 100;
+
+  const trimmedAmount = amountStr.trim();
+  const hasAmountInput = trimmedAmount.length > 0;
+  const isWholeNumber = /^\d+$/.test(trimmedAmount);
+  const currentAmount = isWholeNumber ? Number(trimmedAmount) : Number(trimmedAmount);
+  const isMultipleOf100 =
+    Number.isFinite(currentAmount) &&
+    Number.isInteger(currentAmount) &&
+    currentAmount >= 100 &&
+    currentAmount % 100 === 0;
+  const isExceedingBalance = Number.isFinite(currentAmount) && currentAmount > availableBalance;
+  const isExceedingMaxLimit =
+    hasMaxLimit && Number.isFinite(currentAmount) && currentAmount > Number(maxOrderAmount);
+  const isNotMultipleOf100 =
+    hasAmountInput &&
+    (!isWholeNumber || !Number.isFinite(currentAmount) || currentAmount <= 0 || currentAmount % 100 !== 0);
+
   const isAmountValid =
-    currentAmount >= 100 && currentAmount <= availableBalance;
+    hasAmountInput &&
+    isWholeNumber &&
+    isMultipleOf100 &&
+    !isExceedingBalance &&
+    !isExceedingMaxLimit;
+
+  const QUICK_AMOUNTS = [300, 500, 1000, 2000, 5000] as const;
+
+  const handleAmountChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '');
+    setAmountStr(digitsOnly);
+  };
+
+  const handleAmountKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === '.' || e.key === ',' || e.key === 'e' || e.key === 'E' || e.key === '+' || e.key === '-') {
+      e.preventDefault();
+    }
+  };
 
   const handleSetPercent = (pct: number) => {
-    const calculated = Math.floor((availableBalance * pct) / 100);
-    setAmountStr(calculated > 0 ? String(calculated) : '');
+    const calculated = Math.floor(((maxAllowed * pct) / 100) / 100) * 100;
+    setAmountStr(calculated >= 100 ? String(calculated) : '');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -170,11 +210,15 @@ export function SellInrModal({
       showToast('Please add or select a payout UPI ID or Bank account.', 'error');
       return;
     }
-    if (currentAmount < 100) {
-      showToast('Minimum Sell INR amount is ₹100.', 'error');
+    if (!hasAmountInput || !isWholeNumber || !isMultipleOf100) {
+      showToast('Please enter an amount in multiples of ₹100 (e.g., 300, 400, 500)', 'error');
       return;
     }
-    if (currentAmount > availableBalance) {
+    if (isExceedingMaxLimit) {
+      showToast(`Maximum sell order amount is ${formatINR(Number(maxOrderAmount))}.`, 'error');
+      return;
+    }
+    if (isExceedingBalance) {
       showToast('Entered amount exceeds your available wallet balance.', 'error');
       return;
     }
@@ -391,7 +435,9 @@ export function SellInrModal({
               <label htmlFor={amountInputId} className="text-xs font-bold text-slate-300">
                 Amount (INR)
               </label>
-              <span className="text-[11px] text-slate-400">Min: ₹100</span>
+              <span className="text-[11px] text-slate-400">
+                Multiples of ₹100{hasMaxLimit ? ` · Max ${formatINR(Number(maxOrderAmount))}` : ''}
+              </span>
             </div>
 
             <div className="relative">
@@ -401,25 +447,51 @@ export function SellInrModal({
               <input
                 id={amountInputId}
                 type="number"
-                min="100"
-                max={availableBalance}
-                step="1"
+                inputMode="numeric"
+                min={100}
+                max={maxMultipleOf100 > 0 ? maxMultipleOf100 : undefined}
+                step={100}
                 value={amountStr}
-                onChange={(e) => setAmountStr(e.target.value)}
-                placeholder="100 - Available"
+                onChange={(e) => handleAmountChange(e.target.value)}
+                onKeyDown={handleAmountKeyDown}
+                placeholder="e.g. 300, 400, 500"
                 className="w-full min-h-[48px] pl-9 pr-16 rounded-xl glass-inset border border-[#D4AF37]/35 text-white font-mono text-base font-bold placeholder-slate-600 focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]"
               />
               <button
                 type="button"
-                onClick={() => setAmountStr(String(Math.floor(availableBalance)))}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded-lg bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#F3E5AB] text-[10px] font-extrabold hover:bg-[#D4AF37]/30 transition-colors cursor-pointer"
+                onClick={() => setAmountStr(maxMultipleOf100 >= 100 ? String(maxMultipleOf100) : '')}
+                disabled={maxMultipleOf100 < 100}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 px-2 py-1 rounded-lg bg-[#D4AF37]/20 border border-[#D4AF37]/40 text-[#F3E5AB] text-[10px] font-extrabold hover:bg-[#D4AF37]/30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
                 MAX
               </button>
             </div>
 
+            {/* Quick-Select Fixed Amount Chips */}
+            <div className="grid grid-cols-5 gap-1.5 pt-1">
+              {QUICK_AMOUNTS.map((amt) => {
+                const isSelected = isWholeNumber && currentAmount === amt;
+                const exceeds = amt > maxAllowed;
+                return (
+                  <button
+                    key={amt}
+                    type="button"
+                    disabled={exceeds}
+                    onClick={() => setAmountStr(String(amt))}
+                    className={`min-h-[32px] rounded-lg text-[11px] font-bold font-mono transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                      isSelected
+                        ? 'gold-btn text-[#14120E]'
+                        : 'glass-card hover:border-[#D4AF37]/50 text-slate-200 hover:text-white'
+                    }`}
+                  >
+                    ₹{amt}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* Quick Percentage Chips */}
-            <div className="grid grid-cols-4 gap-2 pt-1">
+            <div className="grid grid-cols-4 gap-2 pt-0.5">
               {[25, 50, 75, 100].map((pct) => (
                 <button
                   key={pct}
@@ -432,16 +504,22 @@ export function SellInrModal({
               ))}
             </div>
 
-            {currentAmount > availableBalance && (
+            {isNotMultipleOf100 && (
+              <p className="text-[11px] text-rose-400 font-semibold flex items-center gap-1 mt-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                Please enter an amount in multiples of ₹100 (e.g., 300, 400, 500)
+              </p>
+            )}
+            {!isNotMultipleOf100 && isExceedingMaxLimit && (
+              <p className="text-[11px] text-rose-400 font-semibold flex items-center gap-1 mt-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                Maximum sell order amount is {formatINR(Number(maxOrderAmount))}.
+              </p>
+            )}
+            {!isNotMultipleOf100 && !isExceedingMaxLimit && isExceedingBalance && (
               <p className="text-[11px] text-rose-400 font-semibold flex items-center gap-1 mt-1">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 Amount exceeds your available balance of {formatINR(availableBalance)}.
-              </p>
-            )}
-            {currentAmount > 0 && currentAmount < 100 && (
-              <p className="text-[11px] text-rose-400 font-semibold flex items-center gap-1 mt-1">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                Minimum sell order amount is ₹100.
               </p>
             )}
           </div>
