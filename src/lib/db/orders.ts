@@ -806,7 +806,11 @@ export function subscribeAdminOrdersRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB admin orders listener error:', err);
+      console.warn('RTDB admin orders listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        onError?.(new Error('Database permission denied (list on orders).'));
+        return;
+      }
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync live orders.')));
     }
   );

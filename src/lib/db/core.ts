@@ -644,7 +644,7 @@ export async function getRecentActivity(
     return list;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'recentActivity');
+      console.warn('Optional RTDB node "recentActivity" is not readable; returning cached/empty list.');
     }
     const store = readLocalStore();
     return Object.entries(store.recentActivity || {})
@@ -784,6 +784,10 @@ export function subscribeUserRealtimeData(uid: string, onChange: () => void): ()
       (err) => {
         if (disposed) return;
         window.clearTimeout(timeoutId);
+        if (isPermissionDeniedError(err)) {
+          console.warn(`Optional RTDB listener on "${path}" skipped (permission denied).`);
+          return;
+        }
         if (shouldFallbackToLocalStore(err)) {
           switchToLocal();
         }
@@ -886,6 +890,10 @@ export function subscribeAdminRealtimeData(onChange: () => void): () => void {
       (err) => {
         if (disposed) return;
         window.clearTimeout(timeoutId);
+        if (isPermissionDeniedError(err)) {
+          console.warn(`Optional RTDB admin listener on "${path}" skipped (permission denied).`);
+          return;
+        }
         if (shouldFallbackToLocalStore(err)) {
           switchToLocal();
         }

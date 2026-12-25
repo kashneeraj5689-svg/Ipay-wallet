@@ -244,7 +244,11 @@ export function subscribeAllUsersRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB users listener error:', err);
+      console.warn('RTDB users listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        onError?.(new Error('Database permission denied (list on users).'));
+        return;
+      }
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync users from database.')));
     }
   );

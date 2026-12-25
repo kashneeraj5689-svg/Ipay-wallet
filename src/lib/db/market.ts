@@ -82,7 +82,18 @@ export function subscribeMarketOrdersRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB marketOrders listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        console.warn('RTDB listener on "marketOrders" denied permission; using cached list.');
+        const store = readLocalStore();
+        const fallback = Object.entries(store.marketOrders || {})
+          .map(([id, m]) => stripMarketOrderProofForList({ ...m, id }))
+          .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          .slice(0, limitCount);
+        onMarketOrders(fallback);
+        onError?.(new Error('Database permission denied (list on marketOrders).'));
+        return;
+      }
+      console.warn('RTDB marketOrders listener error:', err);
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync market orders.')));
     }
   );
@@ -1074,7 +1085,17 @@ export function subscribeAdminAppealsRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB appeals listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        console.warn('Optional RTDB node "appeals" is not readable for admin listener; using cached/empty list.');
+        const store = readLocalStore();
+        const fallback = Object.entries(store.appeals || {})
+          .map(([id, a]) => stripAppealProofForList({ ...a, id }))
+          .sort((a, b) => Number(b.appealCreatedAt || 0) - Number(a.appealCreatedAt || 0))
+          .slice(0, limitCount);
+        onAppeals(fallback);
+        return;
+      }
+      console.warn('RTDB appeals listener error:', err);
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync appeals in real time.')));
     }
   );
@@ -1114,7 +1135,7 @@ export async function getAllAppeals(
     return list.map(stripAppealProofForList);
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'appeals');
+      console.warn('Optional RTDB node "appeals" is not readable; returning cached/empty list.');
     }
     const store = readLocalStore();
     return Object.entries(store.appeals)

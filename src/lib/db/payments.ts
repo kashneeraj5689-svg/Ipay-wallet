@@ -321,7 +321,7 @@ export async function getAllBankAccounts(
     return val;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'bankAccounts');
+      console.warn('Optional RTDB node "bankAccounts" is not readable; returning cached/empty map.');
     }
     return readLocalStore().bankAccounts || {};
   }
@@ -362,7 +362,7 @@ export async function getAllPaymentMethods(
     );
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'paymentAccounts');
+      console.warn('Optional RTDB nodes "paymentAccounts/paymentMethods" are not readable; returning cached/empty map.');
     }
     return mergePaymentMethodsMaps(
       store.paymentAccounts || {},

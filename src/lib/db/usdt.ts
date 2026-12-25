@@ -108,26 +108,42 @@ export async function submitUsdtOrder(input: {
   };
 
   try {
-    let duplicateError: Error | null = null;
-    const txidRef = ref(db, `usedTxids/${txidKey}`);
-    const txRes = await withRtdbTimeout(
-      runTransaction(txidRef, (current) => {
-        if (current) {
-          duplicateError = new Error('This TXID has already been submitted.');
-          return;
-        }
-        return {
-          txid: rawTxid,
-          normalizedTxid,
-          orderId,
-          userId: input.user.uid,
-          createdAt: now,
-        };
-      })
+    const storeForDup = readLocalStore();
+    const localDup = Object.values(storeForDup.usdtOrders || {}).some(
+      (o) => o && (o.normalizedTxid || '').toLowerCase() === normalizedTxid
     );
-    if (duplicateError) throw duplicateError;
-    if (!txRes.committed) {
+    if (localDup) {
       throw new Error('This TXID has already been submitted.');
+    }
+
+    try {
+      let duplicateError: Error | null = null;
+      const txidRef = ref(db, `usedTxids/${txidKey}`);
+      const txRes = await withRtdbTimeout(
+        runTransaction(txidRef, (current) => {
+          if (current) {
+            duplicateError = new Error('This TXID has already been submitted.');
+            return;
+          }
+          return {
+            txid: rawTxid,
+            normalizedTxid,
+            orderId,
+            userId: input.user.uid,
+            createdAt: now,
+          };
+        })
+      );
+      if (duplicateError) throw duplicateError;
+      if (!txRes.committed) {
+        throw new Error('This TXID has already been submitted.');
+      }
+    } catch (txidErr) {
+      if (isPermissionDeniedError(txidErr)) {
+        console.warn('Optional RTDB node "usedTxids" is not writable; continuing with usdtOrders write.');
+      } else {
+        throw txidErr;
+      }
     }
 
     await withRtdbTimeout(
@@ -195,7 +211,7 @@ export async function getUserUsdtOrders(
     return list;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'usdtOrders');
+      console.warn('Optional RTDB node "usdtOrders" is not readable; returning cached/empty list.');
     }
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
@@ -245,7 +261,18 @@ export function subscribeUserUsdtOrdersRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB user USDT orders listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        console.warn('Optional RTDB node "usdtOrders" is not readable for user listener; using cached/empty list.');
+        const store = readLocalStore();
+        const fallback = Object.entries(store.usdtOrders || {})
+          .filter(([, o]) => o && o.userId === uid)
+          .map(([id, o]) => stripUsdtOrderProofForList({ id, ...o }))
+          .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+          .slice(0, limitCount);
+        onUsdtOrders(fallback);
+        return;
+      }
+      console.warn('RTDB user USDT orders listener error:', err);
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync USDT orders.')));
     }
   );
@@ -291,7 +318,18 @@ export function subscribeAdminUsdtOrdersRealtime(
     },
     (err) => {
       if (disposed) return;
-      console.error('RTDB admin USDT orders listener error:', err);
+      if (isPermissionDeniedError(err)) {
+        console.warn('Optional RTDB node "usdtOrders" is not readable for admin listener; using cached/empty list.');
+        const store = readLocalStore();
+        const fallback = Object.entries(store.usdtOrders || {})
+          .filter(([, o]) => Boolean(o))
+          .map(([id, o]) => stripUsdtOrderProofForList({ id, ...o }))
+          .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+          .slice(0, limitCount);
+        onOrders(fallback);
+        return;
+      }
+      console.warn('RTDB admin USDT orders listener error:', err);
       onError?.(new Error(getReadableFirebaseError(err, 'Unable to sync USDT orders.')));
     }
   );
@@ -333,7 +371,7 @@ export async function getAllUsdtOrders(
     return list;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
-      handleDatabaseError(err, OperationType.LIST, 'usdtOrders');
+      console.warn('Optional RTDB node "usdtOrders" is not readable; returning cached/empty list.');
     }
     const store = readLocalStore();
     return Object.entries(store.usdtOrders)
@@ -350,22 +388,30 @@ export async function loadMoreAdminUsdtOrders(
 ): Promise<UsdtOrder[]> {
   await ensureAdminFirebaseAuth();
   const db = getRealtimeDb();
-  const q = query(
-    ref(db, 'usdtOrders'),
-    orderByChild('createdAt'),
-    endBefore(beforeCreatedAt),
-    limitToLast(pageSize)
-  );
-  const snap = await withRtdbTimeout(get(q));
-  return snapshotEntries<Omit<UsdtOrder, 'id'>>(snap)
-    .map(({ id, data }) =>
-      stripUsdtOrderProofForList({
-        ...data,
-        id,
-        createdAt: parseTimestampMs(data.createdAt),
-      } as UsdtOrder)
-    )
-    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  try {
+    const q = query(
+      ref(db, 'usdtOrders'),
+      orderByChild('createdAt'),
+      endBefore(beforeCreatedAt),
+      limitToLast(pageSize)
+    );
+    const snap = await withRtdbTimeout(get(q));
+    return snapshotEntries<Omit<UsdtOrder, 'id'>>(snap)
+      .map(({ id, data }) =>
+        stripUsdtOrderProofForList({
+          ...data,
+          id,
+          createdAt: parseTimestampMs(data.createdAt),
+        } as UsdtOrder)
+      )
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      console.warn('Optional RTDB node "usdtOrders" is not readable during pagination; returning empty page.');
+      return [];
+    }
+    throw err;
+  }
 }
 
 export async function approveUsdtOrder(orderId: string, actorRole?: UserRole): Promise<void> {

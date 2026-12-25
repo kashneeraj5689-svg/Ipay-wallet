@@ -137,12 +137,12 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   const fetchStaticAndAppealCollections = useCallback(async () => {
     await ensureAdminFirebaseAuth();
     const [
-      allAppeals,
-      allBanks,
-      allPaymentMethods,
-      currentSettings,
-      currentUsdtConfig,
-    ] = await Promise.all([
+      allAppealsRes,
+      allBanksRes,
+      allPaymentMethodsRes,
+      currentSettingsRes,
+      currentUsdtConfigRes,
+    ] = await Promise.allSettled([
       getAllAppeals(DEFAULT_QUERY_LIMIT),
       getAllBankAccounts(),
       getAllPaymentMethods(),
@@ -150,28 +150,50 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       getUsdtDepositConfig(),
     ]);
 
-    setAppeals(Array.isArray(allAppeals) ? allAppeals : []);
-    setBankAccounts(allBanks && typeof allBanks === 'object' ? allBanks : {});
-    setPaymentMethodsMap(
-      allPaymentMethods && typeof allPaymentMethods === 'object' ? allPaymentMethods : {}
-    );
-    setSettings(currentSettings || DEFAULT_SETTINGS);
-    setUsdtConfig(currentUsdtConfig || DEFAULT_USDT_DEPOSIT_CONFIG);
+    if (allAppealsRes.status === 'fulfilled') {
+      setAppeals(Array.isArray(allAppealsRes.value) ? allAppealsRes.value : []);
+    } else {
+      console.warn('Optional appeals refresh skipped:', allAppealsRes.reason);
+    }
+    if (allBanksRes.status === 'fulfilled') {
+      setBankAccounts(allBanksRes.value && typeof allBanksRes.value === 'object' ? allBanksRes.value : {});
+    } else {
+      console.warn('Optional bankAccounts refresh skipped:', allBanksRes.reason);
+    }
+    if (allPaymentMethodsRes.status === 'fulfilled') {
+      setPaymentMethodsMap(
+        allPaymentMethodsRes.value && typeof allPaymentMethodsRes.value === 'object'
+          ? allPaymentMethodsRes.value
+          : {}
+      );
+    } else {
+      console.warn('Optional paymentMethods refresh skipped:', allPaymentMethodsRes.reason);
+    }
+    if (currentSettingsRes.status === 'fulfilled') {
+      setSettings(currentSettingsRes.value || DEFAULT_SETTINGS);
+    } else {
+      console.warn('Optional settings refresh skipped:', currentSettingsRes.reason);
+    }
+    if (currentUsdtConfigRes.status === 'fulfilled') {
+      setUsdtConfig(currentUsdtConfigRes.value || DEFAULT_USDT_DEPOSIT_CONFIG);
+    } else {
+      console.warn('Optional usdtDepositConfig refresh skipped:', currentUsdtConfigRes.reason);
+    }
   }, []);
 
   const fetchAllAdminCollections = useCallback(async () => {
     await ensureAdminFirebaseAuth();
     const [
       userStatsRes,
-      allOrders,
-      allUsdtOrders,
-      allMarketOrders,
-      allAppeals,
-      allBanks,
-      allPaymentMethods,
-      currentSettings,
-      currentUsdtConfig,
-    ] = await Promise.all([
+      allOrdersRes,
+      allUsdtOrdersRes,
+      allMarketOrdersRes,
+      allAppealsRes,
+      allBanksRes,
+      allPaymentMethodsRes,
+      currentSettingsRes,
+      currentUsdtConfigRes,
+    ] = await Promise.allSettled([
       getAllUsersWithStats(),
       getAllOrders(DEFAULT_QUERY_LIMIT),
       getAllUsdtOrders(DEFAULT_QUERY_LIMIT),
@@ -183,22 +205,61 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
       getUsdtDepositConfig(),
     ]);
 
-    setUsers(Array.isArray(userStatsRes.users) ? userStatsRes.users : []);
-    setUserLoadStats({
-      firestoreCount: userStatsRes.firestoreCount,
-      rtdbCount: userStatsRes.rtdbCount,
-      firestoreError: userStatsRes.firestoreError,
-    });
-    setOrders(Array.isArray(allOrders) ? allOrders : []);
-    setUsdtOrders(Array.isArray(allUsdtOrders) ? allUsdtOrders : []);
-    setMarketOrders(Array.isArray(allMarketOrders) ? allMarketOrders : []);
-    setAppeals(Array.isArray(allAppeals) ? allAppeals : []);
-    setBankAccounts(allBanks && typeof allBanks === 'object' ? allBanks : {});
-    setPaymentMethodsMap(
-      allPaymentMethods && typeof allPaymentMethods === 'object' ? allPaymentMethods : {}
-    );
-    setSettings(currentSettings || DEFAULT_SETTINGS);
-    setUsdtConfig(currentUsdtConfig || DEFAULT_USDT_DEPOSIT_CONFIG);
+    if (userStatsRes.status === 'fulfilled') {
+      setUsers(Array.isArray(userStatsRes.value.users) ? userStatsRes.value.users : []);
+      setUserLoadStats({
+        firestoreCount: userStatsRes.value.firestoreCount,
+        rtdbCount: userStatsRes.value.rtdbCount,
+        firestoreError: userStatsRes.value.firestoreError,
+      });
+    } else {
+      throw userStatsRes.reason;
+    }
+
+    if (allOrdersRes.status === 'fulfilled') {
+      setOrders(Array.isArray(allOrdersRes.value) ? allOrdersRes.value : []);
+    } else {
+      console.warn('Admin orders fetch failed:', allOrdersRes.reason);
+    }
+    if (allUsdtOrdersRes.status === 'fulfilled') {
+      setUsdtOrders(Array.isArray(allUsdtOrdersRes.value) ? allUsdtOrdersRes.value : []);
+    } else {
+      console.warn('Optional usdtOrders fetch skipped:', allUsdtOrdersRes.reason);
+    }
+    if (allMarketOrdersRes.status === 'fulfilled') {
+      setMarketOrders(Array.isArray(allMarketOrdersRes.value) ? allMarketOrdersRes.value : []);
+    } else {
+      console.warn('Optional marketOrders fetch skipped:', allMarketOrdersRes.reason);
+    }
+    if (allAppealsRes.status === 'fulfilled') {
+      setAppeals(Array.isArray(allAppealsRes.value) ? allAppealsRes.value : []);
+    } else {
+      console.warn('Optional appeals fetch skipped:', allAppealsRes.reason);
+    }
+    if (allBanksRes.status === 'fulfilled') {
+      setBankAccounts(allBanksRes.value && typeof allBanksRes.value === 'object' ? allBanksRes.value : {});
+    } else {
+      console.warn('Optional bankAccounts fetch skipped:', allBanksRes.reason);
+    }
+    if (allPaymentMethodsRes.status === 'fulfilled') {
+      setPaymentMethodsMap(
+        allPaymentMethodsRes.value && typeof allPaymentMethodsRes.value === 'object'
+          ? allPaymentMethodsRes.value
+          : {}
+      );
+    } else {
+      console.warn('Optional paymentMethods fetch skipped:', allPaymentMethodsRes.reason);
+    }
+    if (currentSettingsRes.status === 'fulfilled') {
+      setSettings(currentSettingsRes.value || DEFAULT_SETTINGS);
+    } else {
+      console.warn('Optional settings fetch skipped:', currentSettingsRes.reason);
+    }
+    if (currentUsdtConfigRes.status === 'fulfilled') {
+      setUsdtConfig(currentUsdtConfigRes.value || DEFAULT_USDT_DEPOSIT_CONFIG);
+    } else {
+      console.warn('Optional usdtDepositConfig fetch skipped:', currentUsdtConfigRes.reason);
+    }
   }, []);
 
   const fetchAdminData = useCallback(
@@ -270,7 +331,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             },
             (err) => {
               if (!active) return;
-              showToast(err.message, 'error');
+              console.warn('Optional usdtOrders listener warning:', err.message);
             },
             DEFAULT_QUERY_LIMIT
           )
@@ -284,7 +345,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             },
             (err) => {
               if (!active) return;
-              showToast(err.message, 'error');
+              console.warn('marketOrders listener warning:', err.message);
             },
             DEFAULT_QUERY_LIMIT
           )
@@ -298,7 +359,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
             },
             (err) => {
               if (!active) return;
-              showToast(err.message, 'error');
+              console.warn('Optional appeals listener warning:', err.message);
             },
             DEFAULT_QUERY_LIMIT
           )
