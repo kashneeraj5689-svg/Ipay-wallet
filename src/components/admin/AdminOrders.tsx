@@ -375,7 +375,7 @@ const AdminOrderRow = memo(function AdminOrderRow({
             </div>
           ) : order.status === 'under_appeal' ? (
             <span className="text-xs text-rose-600 font-semibold">Resolve in Appeals</span>
-          ) : order.status === 'expired' ? (
+          ) : order.status === 'expired' || order.status === 'expired_locked' ? (
             <span className="text-xs text-rose-600 font-medium">Awaiting Proof</span>
           ) : order.status === 'completed' ? (
             <span className="text-xs font-semibold text-emerald-700">Completed</span>
@@ -487,7 +487,13 @@ export const AdminOrders = memo(function AdminOrders({
     const q = search.trim().toLowerCase();
     const result: Array<{ order: OrderRecord; methods: UserPaymentMethods }> = [];
     for (const order of safeOrders) {
-      if (statusFilter !== 'all' && order.status !== statusFilter) continue;
+      if (statusFilter !== 'all') {
+        if (statusFilter === 'expired') {
+          if (order.status !== 'expired' && order.status !== 'expired_locked') continue;
+        } else if (order.status !== statusFilter) {
+          continue;
+        }
+      }
       if (typeFilter !== 'all' && order.type !== typeFilter) continue;
       const methods = resolveUserMethods(order.uid, safePaymentMethods, safeBankAccounts);
       if (q) {

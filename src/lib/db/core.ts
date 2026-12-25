@@ -145,6 +145,10 @@ export function isLockedMarketStatus(status: MarketOrderStatus): boolean {
   return status === 'locked' || status === 'pending_payment' || status === 'claimed';
 }
 
+export function isExpiredOrderStatus(status?: string): boolean {
+  return status === 'expired' || status === 'expired_locked';
+}
+
 export function readLocalStore(): LocalRtdbShape {
   try {
     const raw = localStorage.getItem(LOCAL_FALLBACK_KEY);

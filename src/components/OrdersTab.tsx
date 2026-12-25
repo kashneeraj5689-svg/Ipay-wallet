@@ -142,7 +142,7 @@ const OrderHistoryCard = memo(function OrderHistoryCard({
             </span>
           ) : order.utrNumber ? (
             <span className="font-mono text-slate-200 truncate">UTR: {order.utrNumber}</span>
-          ) : order.status === 'expired' ? (
+          ) : order.status === 'expired' || order.status === 'expired_locked' ? (
             <span className="text-rose-400 font-semibold">10-min timer expired</span>
           ) : isSellType && order.status === 'pending' && order.isEscrowHeld ? (
             <span className="text-[#F3E5AB] font-semibold">Live in Market Pool</span>
@@ -210,7 +210,7 @@ const OrderHistoryCard = memo(function OrderHistoryCard({
         </div>
       )}
 
-      {order.status === 'expired' && order.appealStatus !== 'pending' && (
+      {(order.status === 'expired' || order.status === 'expired_locked') && order.appealStatus !== 'pending' && (
         <div className="px-4 pb-3.5 pt-0">
           <button
             type="button"
@@ -220,7 +220,7 @@ const OrderHistoryCard = memo(function OrderHistoryCard({
             className="w-full min-h-[42px] px-3.5 rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            Appeal Order
+            Appeal / Dispute
           </button>
         </div>
       )}
@@ -279,11 +279,17 @@ export const OrdersTab = memo(function OrdersTab({
             ? safeOrders.filter(
                 (order) => order.status === 'under_appeal' || order.appealStatus === 'pending'
               )
-            : safeOrders.filter((order) => order.status === filter);
+            : filter === 'expired'
+              ? safeOrders.filter(
+                  (order) => order.status === 'expired' || order.status === 'expired_locked'
+                )
+              : safeOrders.filter((order) => order.status === filter);
 
     return {
       filtered: filteredList,
-      expiredCount: safeOrders.filter((o) => o.status === 'expired').length,
+      expiredCount: safeOrders.filter(
+        (o) => o.status === 'expired' || o.status === 'expired_locked'
+      ).length,
       actionCount: safeOrders.filter((o) => o.status === 'payment_submitted').length,
       appealCount: safeOrders.filter(
         (o) => o.status === 'under_appeal' || o.appealStatus === 'pending'

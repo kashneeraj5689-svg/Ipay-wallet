@@ -148,13 +148,13 @@ export function OrderDetailModal({
             </div>
           )}
 
-          {order.status === 'expired' && order.appealStatus !== 'pending' && (
+          {(order.status === 'expired' || order.status === 'expired_locked') && order.appealStatus !== 'pending' && (
             <div className="rounded-xl bg-rose-500/12 border border-rose-400/40 p-3.5 space-y-3">
               <div className="flex items-start gap-2 text-xs text-rose-300">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                 <p>
                   This order expired because proof was not submitted within the 10-minute window.
-                  If you already transferred funds, file an appeal with your UTR and payment receipt.
+                  If you already transferred funds, submit your 12-digit UTR and payment screenshot for admin review.
                 </p>
               </div>
               <button
@@ -167,7 +167,7 @@ export function OrderDetailModal({
                 className="w-full min-h-[42px] rounded-full gold-btn text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                Appeal Order
+                Appeal / Dispute
               </button>
             </div>
           )}

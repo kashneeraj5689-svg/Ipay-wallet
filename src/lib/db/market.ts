@@ -21,6 +21,7 @@ import {
   getRealtimeDb,
   handleDatabaseError,
   isActiveMarketStatus,
+  isExpiredOrderStatus,
   isLockedMarketStatus,
   isPermissionDeniedError,
   makeCompositeSortKey,
@@ -178,11 +179,15 @@ function hasMarketOrderProof(m: Partial<MarketOrder>): boolean {
 }
 
 function isMarketOrderLockExpired(m: Partial<MarketOrder>, now = Date.now()): boolean {
+  const lockTs = Number(m.lockedAt || m.claimedAt || 0);
+  if (lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS) {
+    return true;
+  }
   if (m.expiresAt && Number(m.expiresAt) > 0) {
     return now >= Number(m.expiresAt);
   }
-  const lockTs = Number(m.lockedAt || m.claimedAt || m.createdAt || 0);
-  return lockTs > 0 && now - lockTs >= CLAIM_EXPIRY_MS;
+  const fallbackTs = Number(m.createdAt || 0);
+  return fallbackTs > 0 && now - fallbackTs >= CLAIM_EXPIRY_MS;
 }
 
 function buildExpiredOrderId(marketOrderId: string, buyerUid: string, claimTs: number): string {
@@ -231,10 +236,10 @@ export function buildPoolMarketOrdersSnapshot(
           claimedByUid: '',
           claimedByName: '',
           buyerId: '',
-          lockedBy: '',
+          lockedBy: undefined,
           claimedAt: 0,
-          lockedAt: 0,
-          expiresAt: 0,
+          lockedAt: undefined,
+          expiresAt: undefined,
           expiredForUserId: lockOwnerUid || item.expiredForUserId || '',
         });
       } else if (isOwnSellOrder) {
@@ -501,10 +506,10 @@ export async function releaseMarketOrder(marketOrderId: string, uid: string): Pr
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
-            lockedBy: '',
+            lockedBy: null,
             claimedAt: 0,
-            lockedAt: 0,
-            expiresAt: 0,
+            lockedAt: null,
+            expiresAt: null,
           };
         }
         return current;
@@ -1434,9 +1439,65 @@ export async function expireClaimedMarketOrder(
       (o) =>
         o.orderId === expOrderId ||
         (o.marketOrderId === marketOrderId &&
-          (claimTs ? o.marketClaimedAt === claimTs : o.status === 'expired'))
+          (claimTs ? o.marketClaimedAt === claimTs : isExpiredOrderStatus(o.status)))
     );
 
+    // STEP 1: Save buyer's expired_locked Order History record BEFORE resetting market order back to available.
+    let savedOrder: OrderRecord | null = alreadyRecorded || null;
+    if (!savedOrder) {
+      if (!marketItem) {
+        throw new Error('Market order not found.');
+      }
+      const expRef = ref(db, `orders/${expOrderId}`);
+      const existingExpSnap = await withRtdbTimeout(get(expRef));
+      if (existingExpSnap.exists()) {
+        const existingVal = existingExpSnap.val() as Omit<OrderRecord, 'orderId'>;
+        savedOrder = { orderId: expOrderId, ...existingVal };
+      } else {
+        const effectiveLockedAt = claimTs || now;
+        const effectiveExpiresAt = Number(
+          marketItem.expiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS
+        );
+
+        const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+          uid: user.uid,
+          expiredForUserId: user.uid,
+          userName: user.name,
+          userMobile: user.mobile,
+          type: 'BUY',
+          amount: marketItem.amount,
+          commissionRate: marketItem.commissionRate,
+          commissionAmount: marketItem.commissionAmount,
+          totalPayout: marketItem.totalReturn,
+          utrNumber: '',
+          proofImageBase64: '',
+          status: 'expired_locked',
+          createdAt: now,
+          marketOrderId,
+          marketClaimedAt: effectiveLockedAt,
+          lockedAt: effectiveLockedAt,
+          expiresAt: effectiveExpiresAt,
+          sellerUid: marketItem.sellerUid || undefined,
+          sellerName: marketItem.sellerName || undefined,
+          sellerOrderId: marketItem.sellerOrderId || undefined,
+          rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
+        });
+
+        await withRtdbTimeout(
+          set(
+            expRef,
+            stripUndefinedDeep({
+              orderId: expOrderId,
+              ...orderBody,
+              uidCreatedAt: makeCompositeSortKey(user.uid, now),
+            })
+          )
+        );
+        savedOrder = { orderId: expOrderId, ...orderBody };
+      }
+    }
+
+    // STEP 2: Reset the expired market order back to available/active and clear lockedBy & lockedAt.
     if (
       snap.exists() &&
       marketItem &&
@@ -1457,72 +1518,17 @@ export async function expireClaimedMarketOrder(
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
-            lockedBy: '',
+            lockedBy: null,
             claimedAt: 0,
-            lockedAt: 0,
-            expiresAt: 0,
+            lockedAt: null,
+            expiresAt: null,
             expiredForUserId: ownerUid || user.uid,
           };
         })
       );
     }
 
-    if (alreadyRecorded) {
-      return alreadyRecorded;
-    }
-
-    if (!marketItem) {
-      throw new Error('Market order not found.');
-    }
-
-    const expRef = ref(db, `orders/${expOrderId}`);
-    const existingExpSnap = await withRtdbTimeout(get(expRef));
-    if (existingExpSnap.exists()) {
-      const existingVal = existingExpSnap.val() as Omit<OrderRecord, 'orderId'>;
-      return { orderId: expOrderId, ...existingVal };
-    }
-
-    const effectiveLockedAt = claimTs || now;
-    const effectiveExpiresAt = Number(
-      marketItem.expiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS
-    );
-
-    const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
-      uid: user.uid,
-      expiredForUserId: user.uid,
-      userName: user.name,
-      userMobile: user.mobile,
-      type: 'BUY',
-      amount: marketItem.amount,
-      commissionRate: marketItem.commissionRate,
-      commissionAmount: marketItem.commissionAmount,
-      totalPayout: marketItem.totalReturn,
-      utrNumber: '',
-      proofImageBase64: '',
-      status: 'expired',
-      createdAt: now,
-      marketOrderId,
-      marketClaimedAt: effectiveLockedAt,
-      lockedAt: effectiveLockedAt,
-      expiresAt: effectiveExpiresAt,
-      sellerUid: marketItem.sellerUid || undefined,
-      sellerName: marketItem.sellerName || undefined,
-      sellerOrderId: marketItem.sellerOrderId || undefined,
-      rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
-    });
-
-    await withRtdbTimeout(
-      set(
-        expRef,
-        stripUndefinedDeep({
-          orderId: expOrderId,
-          ...orderBody,
-          uidCreatedAt: makeCompositeSortKey(user.uid, now),
-        })
-      )
-    );
-
-    return { orderId: expOrderId, ...orderBody };
+    return savedOrder;
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.WRITE, `marketOrders/${marketOrderId}`);
@@ -1562,12 +1568,62 @@ export async function cleanupExpiredMarketOrders(
       const preSnap = await withRtdbTimeout(get(marketRef)).catch(() => null);
       if (!preSnap || !preSnap.exists()) continue;
 
-      let releasedItem: Omit<MarketOrder, 'id'> | null = null;
-      let capturedPrevBuyerId = previousBuyerId;
-      let capturedPrevBuyerName = previousBuyerName;
-      let capturedClaimTs = Number(item.lockedAt || item.claimedAt || 0);
-      let capturedExpiresAt = Number(item.expiresAt || 0);
+      const latestMarket = preSnap.val() as Omit<MarketOrder, 'id'>;
+      if (!isLockedMarketStatus(latestMarket.status)) continue;
+      if (hasMarketOrderProof(latestMarket)) continue;
+      if (!isMarketOrderLockExpired(latestMarket, now)) continue;
 
+      const capturedPrevBuyerId =
+        latestMarket.claimedByUid || latestMarket.buyerId || latestMarket.lockedBy || previousBuyerId;
+      const capturedPrevBuyerName = latestMarket.claimedByName || previousBuyerName;
+      const capturedClaimTs = Number(latestMarket.lockedAt || latestMarket.claimedAt || item.lockedAt || item.claimedAt || 0);
+      const capturedExpiresAt = Number(latestMarket.expiresAt || item.expiresAt || 0);
+
+      // STEP 1: Save buyer's expired_locked Order History record BEFORE resetting the market order.
+      if (capturedPrevBuyerId) {
+        const effectiveLockedAt = capturedClaimTs || now;
+        const effectiveExpiresAt = capturedExpiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS;
+        const expOrderId = buildExpiredOrderId(item.id, capturedPrevBuyerId, capturedClaimTs);
+        const expRef = ref(db, `orders/${expOrderId}`);
+        const expSnap = await withRtdbTimeout(get(expRef)).catch(() => null);
+        if (expSnap && !expSnap.exists()) {
+          const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
+            uid: capturedPrevBuyerId,
+            expiredForUserId: capturedPrevBuyerId,
+            userName: capturedPrevBuyerName,
+            userMobile: '',
+            type: 'BUY',
+            amount: latestMarket.amount,
+            commissionRate: latestMarket.commissionRate,
+            commissionAmount: latestMarket.commissionAmount,
+            totalPayout: latestMarket.totalReturn,
+            utrNumber: '',
+            proofImageBase64: '',
+            status: 'expired_locked',
+            createdAt: now,
+            marketOrderId: item.id,
+            marketClaimedAt: effectiveLockedAt,
+            lockedAt: effectiveLockedAt,
+            expiresAt: effectiveExpiresAt,
+            sellerUid: latestMarket.sellerUid || undefined,
+            sellerName: latestMarket.sellerName || undefined,
+            sellerOrderId: latestMarket.sellerOrderId || undefined,
+            rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
+          });
+          await withRtdbTimeout(
+            set(
+              expRef,
+              stripUndefinedDeep({
+                orderId: expOrderId,
+                ...orderBody,
+                uidCreatedAt: makeCompositeSortKey(capturedPrevBuyerId, now),
+              })
+            )
+          ).catch(() => {});
+        }
+      }
+
+      // STEP 2: Reset the market order back to available/active and clear lockedBy & lockedAt.
       const txRes = await withRtdbTimeout(
         runTransaction(marketRef, (current) => {
           if (current === null) return null;
@@ -1576,72 +1632,24 @@ export async function cleanupExpiredMarketOrders(
           if (hasMarketOrderProof(m)) return current;
           if (!isMarketOrderLockExpired(m, now)) return current;
 
-          capturedPrevBuyerId = m.claimedByUid || m.buyerId || m.lockedBy || previousBuyerId;
-          capturedPrevBuyerName = m.claimedByName || previousBuyerName;
-          capturedClaimTs = Number(m.lockedAt || m.claimedAt || 0);
-          capturedExpiresAt = Number(m.expiresAt || 0);
-          releasedItem = m;
-
+          const ownerUid = m.claimedByUid || m.buyerId || m.lockedBy || capturedPrevBuyerId;
           return {
             ...m,
             status: m.sellerUid ? 'active' : 'available',
             claimedByUid: '',
             claimedByName: '',
             buyerId: '',
-            lockedBy: '',
+            lockedBy: null,
             claimedAt: 0,
-            lockedAt: 0,
-            expiresAt: 0,
-            expiredForUserId: capturedPrevBuyerId,
+            lockedAt: null,
+            expiresAt: null,
+            expiredForUserId: ownerUid,
           };
         })
       ).catch(() => null);
 
-      if (txRes?.committed && releasedItem) {
+      if (txRes?.committed) {
         releasedAny = true;
-        if (capturedPrevBuyerId) {
-          const marketSnapshot = releasedItem as Omit<MarketOrder, 'id'>;
-          const effectiveLockedAt = capturedClaimTs || now;
-          const effectiveExpiresAt = capturedExpiresAt || effectiveLockedAt + CLAIM_EXPIRY_MS;
-          const expOrderId = buildExpiredOrderId(item.id, capturedPrevBuyerId, capturedClaimTs);
-          const expRef = ref(db, `orders/${expOrderId}`);
-          const expSnap = await withRtdbTimeout(get(expRef)).catch(() => null);
-          if (expSnap && !expSnap.exists()) {
-            const orderBody: Omit<OrderRecord, 'orderId'> = stripUndefined({
-              uid: capturedPrevBuyerId,
-              expiredForUserId: capturedPrevBuyerId,
-              userName: capturedPrevBuyerName,
-              userMobile: '',
-              type: 'BUY',
-              amount: marketSnapshot.amount,
-              commissionRate: marketSnapshot.commissionRate,
-              commissionAmount: marketSnapshot.commissionAmount,
-              totalPayout: marketSnapshot.totalReturn,
-              utrNumber: '',
-              proofImageBase64: '',
-              status: 'expired',
-              createdAt: now,
-              marketOrderId: item.id,
-              marketClaimedAt: effectiveLockedAt,
-              lockedAt: effectiveLockedAt,
-              expiresAt: effectiveExpiresAt,
-              sellerUid: marketSnapshot.sellerUid || undefined,
-              sellerName: marketSnapshot.sellerName || undefined,
-              sellerOrderId: marketSnapshot.sellerOrderId || undefined,
-              rejectionReason: 'Failed - Time Expired (10 minutes limit reached)',
-            });
-            await withRtdbTimeout(
-              set(
-                expRef,
-                stripUndefinedDeep({
-                  orderId: expOrderId,
-                  ...orderBody,
-                  uidCreatedAt: makeCompositeSortKey(capturedPrevBuyerId, now),
-                })
-              )
-            ).catch(() => {});
-          }
-        }
       }
     }
 
@@ -1669,10 +1677,13 @@ export async function submitExpiredOrderAppeal(input: {
   if (reason.length < 5) {
     throw new Error('Please enter a clear reason for your appeal (at least 5 characters).');
   }
-  if (utrNumber && !/^[A-Za-z0-9]{6,30}$/.test(utrNumber)) {
-    throw new Error('Please enter a valid UTR / Reference number (6-30 alphanumeric characters).');
+  if (!/^\d{12}$/.test(utrNumber)) {
+    throw new Error('Please enter a valid 12-digit numeric UTR number.');
   }
-  if (screenshot && screenshot.length > 890000) {
+  if (!screenshot || !isValidSafeImageUrl(screenshot)) {
+    throw new Error('Please upload a payment screenshot for admin review.');
+  }
+  if (screenshot.length > 890000) {
     throw new Error('Payment screenshot is too large. Please upload a smaller image.');
   }
 
@@ -1880,11 +1891,9 @@ export async function submitExpiredOrderAppeal(input: {
     );
 
     const store = readLocalStore();
-    if (store.orders[input.orderId]) {
-      const { orderId: _oid, ...rest } = finalOrder;
-      void _oid;
-      store.orders[input.orderId] = rest;
-    }
+    const { orderId: _oid, ...rest } = finalOrder;
+    void _oid;
+    store.orders[input.orderId] = rest;
     store.appeals[appealId] = appealBody;
     writeLocalStore(store);
 
@@ -1936,7 +1945,7 @@ export async function submitLateOrderProof(input: {
           txErr = new Error('Unauthorized order access.');
           return;
         }
-        if (existing.status !== 'expired') {
+        if (!isExpiredOrderStatus(existing.status)) {
           txErr = new Error('Only expired orders can use late proof submission.');
           return;
         }

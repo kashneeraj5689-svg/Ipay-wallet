@@ -67,14 +67,18 @@ export function ExpiredOrderAppealModal({
     e.preventDefault();
     setErrorMsg('');
     const cleanReason = reason.trim();
-    const cleanUtr = utrNumber.trim().toUpperCase();
+    const cleanUtr = utrNumber.replace(/\D/g, '').trim();
 
     if (cleanReason.length < 5) {
       setErrorMsg('Please enter a clear explanation for your appeal (at least 5 characters).');
       return;
     }
-    if (cleanUtr && !/^[A-Za-z0-9]{6,30}$/.test(cleanUtr)) {
-      setErrorMsg('Please enter a valid UTR number (6-30 alphanumeric characters).');
+    if (!/^\d{12}$/.test(cleanUtr)) {
+      setErrorMsg('Please enter a valid 12-digit numeric UTR number.');
+      return;
+    }
+    if (!proofBase64 || !isValidSafeImageUrl(proofBase64)) {
+      setErrorMsg('Please upload your payment screenshot for admin review.');
       return;
     }
 
@@ -85,8 +89,8 @@ export function ExpiredOrderAppealModal({
         marketOrderId: order.marketOrderId,
         user,
         reason: cleanReason,
-        utrNumber: cleanUtr || undefined,
-        proofImageBase64: proofBase64 || undefined,
+        utrNumber: cleanUtr,
+        proofImageBase64: proofBase64,
         bankName: bankName.trim() || undefined,
       });
 
@@ -109,7 +113,7 @@ export function ExpiredOrderAppealModal({
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-1.5">
               <ShieldAlert className="w-4 h-4 text-amber-400" />
-              Appeal Expired Order
+              Appeal / Dispute
             </h2>
             <p className="text-xs font-mono text-slate-400 mt-0.5">{order.orderId}</p>
           </div>
@@ -182,16 +186,19 @@ export function ExpiredOrderAppealModal({
             {/* UTR Number */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                UTR / Reference Number <span className="text-slate-400">(Recommended)</span>
+                12-Digit UTR Number <span className="text-rose-400">*</span>
               </label>
               <input
                 type="text"
+                inputMode="numeric"
+                maxLength={12}
+                required
                 value={utrNumber}
                 onChange={(e) => {
-                  setUtrNumber(e.target.value.trim().toUpperCase());
+                  setUtrNumber(e.target.value.replace(/\D/g, '').slice(0, 12));
                   if (errorMsg) setErrorMsg('');
                 }}
-                placeholder="e.g. 425619874523"
+                placeholder="Enter 12-digit UTR (e.g. 425619874523)"
                 className="w-full min-h-[44px] px-3.5 rounded-xl glass-inset text-sm font-mono text-white placeholder:font-sans placeholder:text-slate-500 focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
@@ -213,7 +220,7 @@ export function ExpiredOrderAppealModal({
             {/* Payment Proof Screenshot */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Payment Screenshot <span className="text-slate-400">(Optional / Recommended)</span>
+                Payment Screenshot <span className="text-rose-400">*</span>
               </label>
               {proofBase64 && isValidSafeImageUrl(proofBase64) ? (
                 <div className="relative rounded-xl border border-emerald-500/40 p-2 bg-emerald-500/10 space-y-2">

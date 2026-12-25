@@ -57,7 +57,7 @@ export const StatusBadge = memo(function StatusBadge({
       </span>
     );
   }
-  if (status === 'expired') {
+  if (status === 'expired' || status === 'expired_locked') {
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-400/40 whitespace-nowrap shrink-0">
         <AlertTriangle className="w-3 h-3" />

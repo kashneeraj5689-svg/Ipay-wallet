@@ -11,7 +11,8 @@ export type OrderStatus =
   | 'completed'
   | 'rejected'
   | 'cancelled'
-  | 'expired';
+  | 'expired'
+  | 'expired_locked';
 
 export type MarketOrderStatus =
   | 'active'

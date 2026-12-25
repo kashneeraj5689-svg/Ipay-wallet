@@ -447,7 +447,25 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
           setSellerOrders(pool.sellerOrders);
           setBuyerSubmittedOrders(pool.buyerSubmittedOrders);
 
-          if (pool.expiredOwnClaims.length > 0 && user) {
+          const hasAnyExpiredLocked = (Array.isArray(allMarket) ? allMarket : []).some((m) => {
+            const isLocked =
+              m.status === 'locked' || m.status === 'pending_payment' || m.status === 'claimed';
+            const hasProof = Boolean(
+              (m.utrNumber && String(m.utrNumber).trim()) ||
+                (m.proofImageBase64 && String(m.proofImageBase64).trim()) ||
+                (m.paymentScreenshot && String(m.paymentScreenshot).trim()) ||
+                m.hasProof
+            );
+            const lockTs = Number(m.lockedAt || m.claimedAt || 0);
+            const nowTs = Date.now();
+            const expiredByLockTs = lockTs > 0 && nowTs - lockTs >= CLAIM_EXPIRY_MS;
+            const expiredByExpiresAt = Boolean(
+              m.expiresAt && Number(m.expiresAt) > 0 && nowTs >= Number(m.expiresAt)
+            );
+            return isLocked && !hasProof && (expiredByLockTs || expiredByExpiresAt);
+          });
+
+          if ((pool.expiredOwnClaims.length > 0 || hasAnyExpiredLocked) && user) {
             void cleanupExpiredMarketOrders(user, allMarket).then((released) => {
               if (released) {
                 void loadUserContext(user.uid, true);
@@ -868,7 +886,7 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
               totalPayout: m.totalReturn,
               utrNumber: '',
               proofImageBase64: '',
-              status: 'expired',
+              status: 'expired_locked',
               createdAt: Number(m.createdAt || Date.now()),
               marketOrderId: m.id,
               sellerUid: m.sellerUid,
