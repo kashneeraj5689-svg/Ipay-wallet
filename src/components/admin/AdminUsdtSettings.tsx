@@ -34,10 +34,10 @@ export function AdminUsdtSettings({
 
   if (actorRole !== 'admin') {
     return (
-      <div className="bg-white rounded-2xl border border-red-200 p-8 text-center space-y-2 max-w-xl">
-        <ShieldAlert className="w-8 h-8 text-red-600 mx-auto" />
-        <h2 className="text-base font-bold text-[#0F172A]">Admin Access Required</h2>
-        <p className="text-xs text-slate-500">
+      <div className="bg-[#12151E] rounded-2xl border border-rose-400/35 p-8 text-center space-y-2 max-w-xl">
+        <ShieldAlert className="w-8 h-8 text-rose-400 mx-auto" />
+        <h2 className="text-base font-bold text-white">Admin Access Required</h2>
+        <p className="text-xs text-slate-400">
           USDT wallet addresses and QR settings can only be modified by an administrator.
         </p>
       </div>
@@ -100,27 +100,26 @@ export function AdminUsdtSettings({
   };
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="space-y-4 max-w-4xl">
       <div>
-        <h1 className="text-xl font-bold text-[#0F172A]">USDT Settings</h1>
-        <p className="text-sm text-slate-500 mt-0.5">
-          Manage TRC20 &amp; BEP20 receiving wallet addresses, QR codes, and live INR conversion rate.
-          Changes reflect immediately for all users on Deposit &rarr; USDT.
+        <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight">USDT Settings</h1>
+        <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
+          Manage TRC20 &amp; BEP20 receiving wallets, QR codes &amp; INR rate
         </p>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-5">
+      <form onSubmit={handleSave} className="space-y-4">
         {/* Conversion Rate Card */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+        <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-4 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-bold text-[#0F172A]">USDT Conversion Rate</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Live rate used to calculate INR balance credited on USDT deposits (default 117 INR)
+              <h2 className="text-sm font-bold text-white">USDT Conversion Rate</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Live rate credited on approved USDT deposits
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-xs font-semibold text-slate-600">1 USDT =</span>
+              <span className="text-xs font-semibold text-slate-300">1 USDT =</span>
               <input
                 type="number"
                 step="0.01"
@@ -129,25 +128,25 @@ export function AdminUsdtSettings({
                 required
                 value={rateInr}
                 onChange={(e) => setRateInr(e.target.value)}
-                className="w-28 min-h-[42px] px-3 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-mono font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
+                className="w-28 min-h-[42px] px-3 rounded-xl border border-[#D4AF37]/25 bg-[#0B0D12] text-sm font-mono font-bold text-[#F3E5AB] focus:outline-none focus:border-[#D4AF37]"
               />
-              <span className="text-xs font-bold text-slate-700">INR</span>
+              <span className="text-xs font-bold text-[#E5C158]">INR</span>
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* TRON TRC20 Card */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[#0F172A]">TRON (TRC20) Deposit Wallet</h2>
-              <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+          <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">TRON Deposit Wallet</h2>
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-amber-300 text-[10px] font-bold">
                 TRC20
               </span>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 TRC20 Wallet Address
               </label>
               <input
@@ -156,25 +155,25 @@ export function AdminUsdtSettings({
                 value={trc20Address}
                 onChange={(e) => setTrc20Address(e.target.value)}
                 placeholder="T..."
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs font-mono text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4AF37]/20 bg-[#0B0D12] text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
 
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">
-                TRC20 QR Code Image
+            <div className="space-y-2.5 pt-2 border-t border-white/8">
+              <label className="block text-xs font-semibold text-slate-300">
+                TRC20 QR Code
               </label>
-              <div className="flex items-start gap-4">
-                <div className="w-28 h-28 rounded-xl border border-slate-200 bg-[#F8FAFC] flex items-center justify-center shrink-0 overflow-hidden p-1.5">
+              <div className="flex items-start gap-3">
+                <div className="w-24 h-24 rounded-xl border border-[#D4AF37]/25 bg-[#0B0D12] flex items-center justify-center shrink-0 overflow-hidden p-1.5">
                   {isValidSafeImageUrl(trc20QrUrl) ? (
                     <img
                       src={trc20QrUrl}
                       alt="TRC20 QR preview"
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain"
+                      className="w-full h-full object-contain rounded-lg"
                     />
                   ) : (
-                    <div className="text-center text-slate-400">
+                    <div className="text-center text-slate-500">
                       <QrCode className="w-6 h-6 mx-auto mb-1" />
                       <span className="text-[10px]">Auto QR</span>
                     </div>
@@ -186,13 +185,13 @@ export function AdminUsdtSettings({
                     type="text"
                     value={trc20QrUrl.startsWith('data:') ? '' : trc20QrUrl}
                     onChange={(e) => setTrc20QrUrl(e.target.value)}
-                    placeholder="https://... or upload QR"
-                    className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#1E40AF]"
+                    placeholder="https://... or upload"
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#D4AF37]/20 bg-[#0B0D12] text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4AF37]"
                   />
                   <div className="flex flex-wrap gap-2">
-                    <label className="min-h-[36px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="min-h-[38px] px-3 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#F3E5AB] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
-                      Upload QR
+                      Upload
                       <input
                         type="file"
                         accept="image/*"
@@ -204,7 +203,7 @@ export function AdminUsdtSettings({
                       <button
                         type="button"
                         onClick={() => setTrc20QrUrl('')}
-                        className="min-h-[36px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[38px] px-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Clear
@@ -217,16 +216,16 @@ export function AdminUsdtSettings({
           </div>
 
           {/* BNB Smart Chain BEP20 Card */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[#0F172A]">BNB Smart Chain (BEP20) Wallet</h2>
-              <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1E40AF] text-[11px] font-bold">
+          <div className="bg-[#12151E] rounded-2xl border border-[#D4AF37]/20 p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">BNB Smart Chain Wallet</h2>
+              <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/35 text-sky-300 text-[10px] font-bold">
                 BEP20
               </span>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 BEP20 Wallet Address
               </label>
               <input
@@ -235,25 +234,25 @@ export function AdminUsdtSettings({
                 value={bep20Address}
                 onChange={(e) => setBep20Address(e.target.value)}
                 placeholder="0x..."
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs font-mono text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4AF37]/20 bg-[#0B0D12] text-xs font-mono text-white focus:outline-none focus:border-[#D4AF37]"
               />
             </div>
 
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <label className="block text-xs font-semibold text-slate-700">
-                BEP20 QR Code Image
+            <div className="space-y-2.5 pt-2 border-t border-white/8">
+              <label className="block text-xs font-semibold text-slate-300">
+                BEP20 QR Code
               </label>
-              <div className="flex items-start gap-4">
-                <div className="w-28 h-28 rounded-xl border border-slate-200 bg-[#F8FAFC] flex items-center justify-center shrink-0 overflow-hidden p-1.5">
+              <div className="flex items-start gap-3">
+                <div className="w-24 h-24 rounded-xl border border-[#D4AF37]/25 bg-[#0B0D12] flex items-center justify-center shrink-0 overflow-hidden p-1.5">
                   {isValidSafeImageUrl(bep20QrUrl) ? (
                     <img
                       src={bep20QrUrl}
                       alt="BEP20 QR preview"
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain"
+                      className="w-full h-full object-contain rounded-lg"
                     />
                   ) : (
-                    <div className="text-center text-slate-400">
+                    <div className="text-center text-slate-500">
                       <QrCode className="w-6 h-6 mx-auto mb-1" />
                       <span className="text-[10px]">Auto QR</span>
                     </div>
@@ -265,13 +264,13 @@ export function AdminUsdtSettings({
                     type="text"
                     value={bep20QrUrl.startsWith('data:') ? '' : bep20QrUrl}
                     onChange={(e) => setBep20QrUrl(e.target.value)}
-                    placeholder="https://... or upload QR"
-                    className="w-full min-h-[38px] px-3 rounded-xl border border-slate-200 bg-[#F8FAFC] text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#1E40AF]"
+                    placeholder="https://... or upload"
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#D4AF37]/20 bg-[#0B0D12] text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D4AF37]"
                   />
                   <div className="flex flex-wrap gap-2">
-                    <label className="min-h-[36px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0F172A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="min-h-[38px] px-3 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[#F3E5AB] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
-                      Upload QR
+                      Upload
                       <input
                         type="file"
                         accept="image/*"
@@ -283,7 +282,7 @@ export function AdminUsdtSettings({
                       <button
                         type="button"
                         onClick={() => setBep20QrUrl('')}
-                        className="min-h-[36px] px-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-[38px] px-3 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         Clear
@@ -296,25 +295,23 @@ export function AdminUsdtSettings({
           </div>
         </div>
 
-        <div className="flex justify-end">
-          <button
-            type="submit"
-            disabled={saving}
-            className="min-h-[46px] px-6 rounded-xl bg-[#1E40AF] hover:bg-[#1E3A8A] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-          >
-            {saving ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Saving USDT Settings...
-              </>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                Save USDT Settings
-              </>
-            )}
-          </button>
-        </div>
+        <button
+          type="submit"
+          disabled={saving}
+          className="w-full sm:w-auto min-h-[46px] px-6 rounded-xl bg-gradient-to-r from-[#D4AF37] to-[#E5C158] hover:brightness-110 disabled:opacity-60 text-[#0B0D12] text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+        >
+          {saving ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Saving...
+            </>
+          ) : (
+            <>
+              <Save className="w-4 h-4" />
+              Save USDT Settings
+            </>
+          )}
+        </button>
       </form>
     </div>
   );

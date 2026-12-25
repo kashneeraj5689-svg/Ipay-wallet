@@ -26,6 +26,7 @@ import type {
   UserRecord,
 } from '../types/ipay';
 import { formatDateTime, formatDecimal, formatINR, isToday } from '../lib/utils';
+import { BrandLogo } from './BrandLogo';
 
 const PROMO_COIN_ART = '/src/assets/images/invite_coins_banner_1796991167945.jpg';
 
@@ -199,12 +200,8 @@ export const HomeTab = memo(function HomeTab({
     <div className="space-y-4">
       {/* Top Header */}
       <div className="flex items-center justify-between pt-1">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg gold-logo-badge flex items-center justify-center font-extrabold text-sm tracking-tight">
-            iP
-          </div>
-          <h1 className="text-xl font-extrabold tracking-tight text-white">iPay</h1>
-        </div>
+        <h1 className="sr-only">iPay</h1>
+        <BrandLogo layout="horizontal" size="md" />
         <button
           type="button"
           onClick={onRefresh}

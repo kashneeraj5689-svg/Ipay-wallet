@@ -16,6 +16,7 @@ import { ADMIN_MOBILE, loginUser, registerUser } from '../lib/database';
 import { getReadableFirebaseError } from '../lib/firebase';
 import type { UserRecord } from '../types/ipay';
 import { useToast } from './Toast';
+import { BrandLogo } from './BrandLogo';
 
 interface AuthScreenProps {
   onSuccess: (user: UserRecord) => void;
@@ -119,13 +120,8 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
       <div className="w-full max-w-[440px] mx-auto relative z-10 space-y-6">
         {/* Centered Metallic Gold Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <div className="w-14 h-14 rounded-2xl gold-logo-badge flex items-center justify-center font-extrabold text-xl tracking-tight mb-3.5">
-            iP
-          </div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white leading-none">
-            iPay
-          </h1>
-          <p className="text-sm font-medium text-[#B8C0CC] mt-2">
+          <BrandLogo layout="vertical" size="lg" />
+          <p className="text-sm font-medium text-[#B8C0CC] mt-2.5">
             Fast &amp; Secure Digital Payments
           </p>
           <div className="mt-3 inline-flex items-center px-3.5 py-1.5 rounded-full bg-[#13171E]/85 border border-[#D4AF37]/35 text-xs font-semibold text-[#F3E5AB] shadow-[0_0_20px_-6px_rgba(212,175,55,0.3)]">

@@ -63,6 +63,7 @@ import { AdminUsers } from './AdminUsers';
 import { AdminUsdtSettings } from './AdminUsdtSettings';
 import { AdminSettings } from './AdminSettings';
 import { useToast } from '../Toast';
+import { BrandLogo } from '../BrandLogo';
 
 interface AdminPanelProps {
   onLogout: () => void;
@@ -120,19 +121,6 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   } | null>(null);
 
   const actorRole: UserRole = 'admin';
-
-  useEffect(() => {
-    const meta = document.querySelector('meta[name="viewport"]');
-    const prevContent = meta?.getAttribute('content') || '';
-    if (meta) {
-      meta.setAttribute('content', 'width=1280, user-scalable=yes');
-    }
-    return () => {
-      if (meta && prevContent) {
-        meta.setAttribute('content', prevContent);
-      }
-    };
-  }, []);
 
   const fetchStaticAndAppealCollections = useCallback(async () => {
     await ensureAdminFirebaseAuth();
@@ -494,33 +482,53 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
     [mergedAppeals]
   );
 
-  const tabs: { id: AdminTab; label: string; icon: typeof LayoutDashboard; count?: number }[] = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'orders', label: 'Live Orders', icon: ReceiptText, count: pendingCount },
-    { id: 'usdt_orders', label: 'USDT Orders', icon: Coins, count: pendingUsdtCount },
-    { id: 'market', label: 'All Market Orders', icon: Store, count: availableMarketCount },
-    { id: 'appeals', label: 'Appeals / Disputes', icon: ShieldAlert, count: openAppealsCount },
-    { id: 'users', label: 'Users & Banks', icon: Users },
-    { id: 'usdt_settings', label: 'USDT Settings', icon: Wallet },
-    { id: 'settings', label: 'App Settings', icon: Settings },
+  const tabs: { id: AdminTab; label: string; shortLabel: string; icon: typeof LayoutDashboard; count?: number }[] = [
+    { id: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
+    { id: 'orders', label: 'Live Orders', shortLabel: 'Orders', icon: ReceiptText, count: pendingCount },
+    { id: 'usdt_orders', label: 'USDT Orders', shortLabel: 'USDT', icon: Coins, count: pendingUsdtCount },
+    { id: 'market', label: 'All Market Orders', shortLabel: 'Market', icon: Store, count: availableMarketCount },
+    { id: 'appeals', label: 'Appeals / Disputes', shortLabel: 'Appeals', icon: ShieldAlert, count: openAppealsCount },
+    { id: 'users', label: 'Users & Banks', shortLabel: 'Users', icon: Users },
+    { id: 'usdt_settings', label: 'USDT Settings', shortLabel: 'USDT Config', icon: Wallet },
+    { id: 'settings', label: 'App Settings', shortLabel: 'Settings', icon: Settings },
   ];
 
   return (
-    <div className="min-h-screen w-full overflow-x-auto bg-[#F8FAFC]">
-      <div className="min-h-screen min-w-[1280px] bg-[#F8FAFC] flex flex-row">
-        {/* Desktop Sidebar */}
-        <aside className="flex w-64 flex-col bg-[#0F172A] text-white shrink-0">
-          <div className="px-5 py-5 border-b border-white/10 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-[#1E40AF] text-white flex items-center justify-center font-extrabold text-sm">
-              iP
-            </div>
-            <div>
-              <p className="text-base font-bold leading-none">iPay Admin</p>
-              <p className="text-[11px] text-slate-400 mt-1">Control Center</p>
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden bg-[#0B0D12] text-white">
+      <div className="min-h-screen w-full flex flex-col">
+        {/* Sticky Mobile-First Top Bar */}
+        <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-[#D4AF37]/20">
+          <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2">
+            <BrandLogo layout="horizontal" size="sm" subtitle="Admin Panel" />
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void fetchAdminData(false)}
+                disabled={loading}
+                className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-[#12151E] hover:bg-[#191D29] border border-[#D4AF37]/25 text-xs font-semibold text-[#F3E5AB] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                aria-label="Refresh admin data"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#E5C158]' : ''}`} />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-400/30 text-xs font-semibold text-rose-300 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
             </div>
           </div>
 
-          <nav className="flex-1 p-3 space-y-1">
+          {/* Scrollable / Wrapping Top Navigation Tabs */}
+          <nav
+            className="max-w-5xl mx-auto px-3 sm:px-6 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            aria-label="Admin sections"
+          >
             {tabs.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
@@ -529,18 +537,23 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center justify-between text-sm font-semibold transition-colors cursor-pointer ${
+                  className={`min-h-[38px] px-3 rounded-xl flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                     active
-                      ? 'bg-[#1E40AF] text-white'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                      ? 'bg-[#D4AF37]/18 border-[#D4AF37]/60 text-[#F3E5AB] shadow-[0_0_12px_rgba(212,175,55,0.16)]'
+                      : 'bg-[#12151E] border-white/8 text-slate-300 hover:border-[#D4AF37]/30 hover:text-white'
                   }`}
                 >
-                  <span className="inline-flex items-center gap-2.5">
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                  </span>
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#E5C158]' : 'text-slate-400'}`} />
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
                   {typeof tab.count === 'number' && tab.count > 0 && (
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-400 text-[#0F172A] tabular-nums">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold tabular-nums leading-none ${
+                        active
+                          ? 'bg-[#E5C158] text-[#0B0D12]'
+                          : 'bg-[#D4AF37]/20 text-[#F3E5AB]'
+                      }`}
+                    >
                       {tab.count}
                     </span>
                   )}
@@ -548,56 +561,21 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
               );
             })}
           </nav>
-
-          <div className="p-3 border-t border-white/10">
-            <button
-              type="button"
-              onClick={onLogout}
-              className="w-full min-h-[42px] px-3.5 rounded-xl text-xs font-semibold text-red-300 hover:bg-red-500/15 flex items-center gap-2 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              Sign Out
-            </button>
-          </div>
-        </aside>
+        </header>
 
         {/* Main Content Area */}
-        <div className="flex-1 flex flex-col min-w-0">
-          {/* Top Bar */}
-          <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-6 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="text-sm font-bold text-[#0F172A] truncate">
-                Admin / {tabs.find((t) => t.id === activeTab)?.label}
-              </span>
+        <main className="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-10">
+          {userLoadStats && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/35 text-[#F3E5AB] text-xs font-medium break-words">
+              {userLoadStats.firestoreError
+                ? userLoadStats.firestoreError
+                : `Loaded ${userLoadStats.firestoreCount} users from Firestore & ${userLoadStats.rtdbCount} from RTDB`}
             </div>
+          )}
 
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void fetchAdminData(false)}
-                disabled={loading}
-                className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F172A] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#1E40AF]' : ''}`} />
-                Refresh
-              </button>
-            </div>
-          </header>
-
-          {/* Tab Body */}
-          <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
-            {userLoadStats && (
-              <div className="mb-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 text-xs sm:text-sm font-medium flex items-center justify-between gap-3 shadow-sm">
-                <span>
-                  {userLoadStats.firestoreError
-                    ? userLoadStats.firestoreError
-                    : `Loaded ${userLoadStats.firestoreCount} users from Firestore & ${userLoadStats.rtdbCount} from RTDB`}
-                </span>
-              </div>
-            )}
           {loading && mergedUsers.length === 0 && mergedOrders.length === 0 ? (
-            <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-500">
-              <Loader2 className="w-7 h-7 animate-spin text-[#1E40AF]" />
+            <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-400">
+              <Loader2 className="w-7 h-7 animate-spin text-[#E5C158]" />
               <p className="text-sm font-medium">Loading admin records...</p>
             </div>
           ) : (
@@ -693,8 +671,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
               )}
             </>
           )}
-          </main>
-        </div>
+        </main>
       </div>
     </div>
   );
