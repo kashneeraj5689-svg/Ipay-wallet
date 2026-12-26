@@ -41,6 +41,7 @@ import { OrdersTab, type OrderFilterOption } from './OrdersTab';
 import { BankTab } from './BankTab';
 import { StatusBadge } from './StatusBadge';
 import { useToast } from './Toast';
+import { PWAInstallMenuItem } from './PWAInstallButton';
 
 export type MeSubView =
   | 'menu'
@@ -905,6 +906,8 @@ export const MeTab = memo(function MeTab({
           </div>
           <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
         </button>
+
+        <PWAInstallMenuItem />
       </section>
 
       {/* Coral Sign Out Button */}
