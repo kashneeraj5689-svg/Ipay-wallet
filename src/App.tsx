@@ -15,14 +15,27 @@ import { getFirebaseAuth } from './lib/firebase';
 const SESSION_UID_KEY = 'ipay_user_uid_v1';
 const APP_FLAG_KEY = 'is_ipay_app';
 
+function isAndroidWebView(): boolean {
+  try {
+    const ua = navigator.userAgent || '';
+    return /\bwv\b|webview|webintoapp/i.test(ua);
+  } catch {
+    return false;
+  }
+}
+
 function resolveIsIpayApp(): boolean {
   try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('app') === 'true') {
+    if (isAndroidWebView()) {
       localStorage.setItem(APP_FLAG_KEY, 'true');
       return true;
     }
-    return localStorage.getItem(APP_FLAG_KEY) === 'true';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('app') === '1' || params.get('app') === 'true') {
+      localStorage.setItem(APP_FLAG_KEY, 'true');
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

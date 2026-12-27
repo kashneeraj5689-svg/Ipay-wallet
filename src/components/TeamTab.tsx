@@ -37,10 +37,7 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
   const [copiedLink, setCopiedLink] = useState(false);
 
   const referralCode = (user?.referralCode || '').trim();
-  const inviteLink =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/regist?code=${encodeURIComponent(referralCode)}`
-      : `https://ipay.app/regist?code=${referralCode}`;
+  const inviteLink = `https://ipay-p2p-wallet-india-platform.onrender.com/?ref=${encodeURIComponent(referralCode)}`;
 
   const loadTeam = useCallback(async () => {
     try {
@@ -108,7 +105,7 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
   };
 
   const handleShareLink = async () => {
-    const shareText = `Join me on iPay! Use my referral code ${referralCode} or sign up with this link: ${inviteLink}`;
+    const shareText = `Join me on iPay! Use my referral code ${referralCode} or download the official iPay app here: ${inviteLink}`;
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({

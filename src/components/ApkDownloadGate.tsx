@@ -3,8 +3,7 @@ import { Check, Copy, Download, ShieldCheck, Smartphone, Ticket } from 'lucide-r
 import { copyText } from '../lib/utils';
 import { useToast } from './Toast';
 
-export const IPAY_APK_DOWNLOAD_URL =
-  'https://github.com/kashneeraj5689-svg/ipay-wallet/releases/download/V1.0/app-release.apk';
+export const IPAY_APK_DOWNLOAD_URL = '/ipay.apk';
 
 interface ApkDownloadGateProps {
   referralCode?: string;
@@ -128,7 +127,7 @@ export function ApkDownloadGate({ referralCode = '' }: ApkDownloadGateProps) {
           {/* Primary Gold Download APK Button */}
           <a
             href={IPAY_APK_DOWNLOAD_URL}
-            download="iPay-v1.0.apk"
+            download="ipay.apk"
             className="w-full min-h-[54px] px-5 rounded-full gold-btn font-extrabold text-sm sm:text-base flex items-center justify-center gap-2.5 cursor-pointer"
           >
             <Download className="w-5 h-5" />
