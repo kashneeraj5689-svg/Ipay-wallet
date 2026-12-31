@@ -1164,7 +1164,13 @@ export function MobileApp({ onAdminAuthenticated }: MobileAppProps) {
             />
           )}
 
-          {activeTab === 'team' && <TeamTab user={user} />}
+          {activeTab === 'team' && (
+            <TeamTab
+              user={user}
+              settings={settings}
+              onUserUpdated={handleUserPatched}
+            />
+          )}
 
           {activeTab === 'me' && (
             <MeTab

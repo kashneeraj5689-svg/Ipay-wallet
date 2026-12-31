@@ -46,8 +46,11 @@ export interface UserRecord {
   frozenBalance?: number;
   appealHoldBalance?: number;
   totalCommission: number;
+  teamCommissionWallet?: number;
+  totalTeamEarnings?: number;
   referralCode: string;
   referredBy: string;
+  level2Upline?: string;
   status: UserStatus;
   createdAt: number;
   lastIp?: string;
@@ -155,6 +158,7 @@ export interface OrderRecord {
   expiresAt?: number;
   expiredForUserId?: string;
   referralCommissionCredited?: boolean;
+  commissionPaid?: boolean;
   payoutMethod?: 'upi' | 'bank';
   payoutDetails?: string;
 }
@@ -234,6 +238,8 @@ export interface AppealRecord {
 
 export interface AppSettings {
   commissionPercent: number;
+  level1CommissionPercent?: number;
+  level2CommissionPercent?: number;
   usdtRateInr?: number;
   usdtTrc20Address?: string;
   usdtBep20Address?: string;
@@ -241,6 +247,28 @@ export interface AppSettings {
   adminQrUrl: string;
   minOrderAmount: number;
   maxOrderAmount: number;
+}
+
+export interface CommissionHistoryRecord {
+  id: string;
+  recipientUid: string;
+  senderUid: string;
+  senderName?: string;
+  level: 'Level 1' | 'Level 2';
+  orderId: string;
+  orderType: OrderType;
+  orderAmount: number;
+  commissionRate: number;
+  commissionAmount: number;
+  createdAt: number;
+}
+
+export interface ReferralSyncResult {
+  totalUsers: number;
+  updatedCodes: number;
+  indexedCodes: number;
+  linkedLevel2: number;
+  syncedLinks: number;
 }
 
 export interface TeamMemberSummary {
@@ -318,7 +346,8 @@ export type TransactionType =
   | 'bank_added'
   | 'bank_removed'
   | 'sell_inr_created'
-  | 'referral_joined';
+  | 'referral_joined'
+  | 'team_commission_transfer';
 
 export interface TransactionRecord {
   id: string;

@@ -48,18 +48,22 @@ export async function verifyPassword(rawPassword: string, storedPassword: string
   return rawPassword === storedPassword;
 }
 
-export function generateReferralCode(name: string): string {
-  const prefix = name
-    .replace(/[^a-zA-Z]/g, '')
-    .toUpperCase()
-    .slice(0, 3)
-    .padEnd(3, 'X');
+export function generateReferralCode(_name?: string): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  for (let i = 0; i < 4; i++) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+  let code = '';
+  const length = 7;
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < length; i++) {
+      code += chars[bytes[i] % chars.length];
+    }
+    return code;
   }
-  return `IPAY${prefix}${suffix}`;
+  for (let i = 0; i < length; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
 }
 
 function estimateBase64Bytes(dataUrl: string): number {

@@ -1,10 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowRightLeft,
   Award,
   Check,
   Copy,
   FileText,
+  History,
   Loader2,
   RefreshCw,
   Share2,
@@ -12,14 +14,29 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  Wallet,
 } from 'lucide-react';
-import type { ReferralDoc, TeamMemberSummary, TeamSummary, UserRecord } from '../types/ipay';
-import { getTeamSummary, subscribeUserReferralsRealtime } from '../lib/database';
+import type {
+  AppSettings,
+  CommissionHistoryRecord,
+  ReferralDoc,
+  TeamMemberSummary,
+  TeamSummary,
+  UserRecord,
+} from '../types/ipay';
+import {
+  getTeamSummary,
+  subscribeUserCommissionHistoryRealtime,
+  subscribeUserReferralsRealtime,
+  transferTeamCommissionToMainWallet,
+} from '../lib/database';
 import { copyText, formatDateTime, formatDecimal, formatINR } from '../lib/utils';
 import { useToast } from './Toast';
 
 interface TeamTabProps {
   user: UserRecord;
+  settings?: AppSettings;
+  onUserUpdated?: (patch: Partial<UserRecord>) => void;
 }
 
 function maskMobile(mobile: string): string {
@@ -28,13 +45,19 @@ function maskMobile(mobile: string): string {
   return `${digits.slice(0, 2)}••••${digits.slice(-4)}`;
 }
 
-export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
+export const TeamTab = memo(function TeamTab({ user, settings, onUserUpdated }: TeamTabProps) {
   const { showToast } = useToast();
   const [summary, setSummary] = useState<TeamSummary | null>(null);
   const [liveReferrals, setLiveReferrals] = useState<ReferralDoc[]>([]);
+  const [commissionHistory, setCommissionHistory] = useState<CommissionHistoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [transferring, setTransferring] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const l1Rate = Number(settings?.level1CommissionPercent ?? 0.9);
+  const l2Rate = Number(settings?.level2CommissionPercent ?? 0.45);
+  const availableTeamWallet = Math.max(0, Number(user?.teamCommissionWallet ?? 0));
 
   const referralCode = (user?.referralCode || '').trim();
   const inviteLink = `https://ipay-p2p-wallet-india-platform.onrender.com/?ref=${encodeURIComponent(referralCode)}`;
@@ -66,7 +89,7 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
         // Background catch
       });
 
-    const unsub = subscribeUserReferralsRealtime(
+    const unsubReferrals = subscribeUserReferralsRealtime(
       user.uid,
       (list) => {
         if (!active) return;
@@ -79,9 +102,15 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
       }
     );
 
+    const unsubHistory = subscribeUserCommissionHistoryRealtime(user.uid, (items) => {
+      if (!active) return;
+      setCommissionHistory(items);
+    });
+
     return () => {
       active = false;
-      unsub();
+      unsubReferrals();
+      unsubHistory();
     };
   }, [user]);
 
@@ -124,54 +153,93 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
     }
   };
 
-  const { displayMembers, totalTeamCount, activeMembersCount, totalTeamCommission } = useMemo(() => {
+  const handleTransferToMainWallet = async () => {
+    if (availableTeamWallet <= 0 || transferring) return;
+    setTransferring(true);
+    try {
+      const res = await transferTeamCommissionToMainWallet(user.uid);
+      onUserUpdated?.({
+        walletBalance: res.newWalletBalance,
+        balance: res.newWalletBalance,
+        teamCommissionWallet: res.newTeamCommissionWallet,
+      });
+      showToast(
+        `₹${formatDecimal(res.transferredAmount, 2)} transferred to your Main Wallet!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to transfer team commission.',
+        'error'
+      );
+    } finally {
+      setTransferring(false);
+    }
+  };
+
+  const {
+    displayMembers,
+    level1Count,
+    level2Count,
+    totalTeamCount,
+    totalTeamEarnings,
+  } = useMemo(() => {
     const summaryMembers = Array.isArray(summary?.members) ? summary.members : [];
-    const members: TeamMemberSummary[] =
-      liveReferrals.length > 0
-        ? liveReferrals.map((ref) => {
-            const found = summaryMembers.find((m) => m.uid === ref.uid);
-            return {
-              uid: ref.uid,
-              name: ref.name,
-              mobile: ref.mobile || ref.phone || '',
-              level: (ref.level as 'A' | 'B') || 'A',
-              volume: found?.volume || 0,
-              earnedCommission: found?.earnedCommission || 0,
-              createdAt: ref.joinedAt || 0,
-            };
-          })
-        : summaryMembers;
+    const byUid = new Map<string, TeamMemberSummary>();
 
-    const totalCount = Math.max(summary?.totalTeamCount || 0, members.length);
-    const liveActiveIds = new Set(
-      liveReferrals.filter((ref) => ref.status !== 'blocked').map((ref) => ref.uid)
+    for (const m of summaryMembers) {
+      byUid.set(m.uid, m);
+    }
+    for (const ref of liveReferrals) {
+      const existing = byUid.get(ref.uid);
+      byUid.set(ref.uid, {
+        uid: ref.uid,
+        name: ref.name || existing?.name || 'iPay User',
+        mobile: ref.mobile || ref.phone || existing?.mobile || '',
+        level: ref.level === 'B' ? 'B' : 'A',
+        volume: existing?.volume || 0,
+        earnedCommission: existing?.earnedCommission || 0,
+        createdAt: ref.joinedAt || existing?.createdAt || 0,
+      });
+    }
+
+    const members = Array.from(byUid.values()).sort(
+      (a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)
     );
-    const extraLevelBActiveCount = summaryMembers.filter(
-      (m) => m.level === 'B' && !liveReferrals.some((r) => r.uid === m.uid)
-    ).length;
-    const activeCount =
-      liveReferrals.length > 0 ? liveActiveIds.size + extraLevelBActiveCount : summaryMembers.length;
 
-    const commission = Math.max(
-      summary?.totalTeamCommission || 0,
-      Number(user?.totalCommission || 0)
+    const l1 = Math.max(
+      summary?.levelACount || 0,
+      members.filter((m) => m.level === 'A').length
+    );
+    const l2 = Math.max(
+      summary?.levelBCount || 0,
+      members.filter((m) => m.level === 'B').length
+    );
+
+    const earnings = Math.max(
+      Number(user?.totalTeamEarnings ?? 0),
+      Number(user?.totalCommission ?? 0),
+      Number(summary?.totalTeamCommission ?? 0)
     );
 
     return {
       displayMembers: members,
-      totalTeamCount: totalCount,
-      activeMembersCount: activeCount,
-      totalTeamCommission: commission,
+      level1Count: l1,
+      level2Count: l2,
+      totalTeamCount: l1 + l2,
+      totalTeamEarnings: earnings,
     };
-  }, [summary, liveReferrals, user?.totalCommission]);
+  }, [summary, liveReferrals, user?.totalTeamEarnings, user?.totalCommission]);
 
   return (
     <div className="space-y-4">
       {/* Top Header */}
       <div className="flex items-center justify-between pt-1">
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-white">Team &amp; Refer</h1>
-          <p className="text-xs text-slate-400">Invite genuine users &amp; earn daily commission</p>
+          <h1 className="text-xl font-extrabold tracking-tight text-white">Refer &amp; Team</h1>
+          <p className="text-xs text-slate-400">
+            2-Level team income · {l1Rate}% Level 1 &amp; {l2Rate}% Level 2
+          </p>
         </div>
         <button
           type="button"
@@ -184,57 +252,95 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
         </button>
       </div>
 
-      {/* Top Team Stats Card */}
-      <section className="glass-card-strong rounded-2xl p-4 space-y-3.5">
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl glass-inset p-3 text-center">
-            <div className="w-6 h-6 mx-auto rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center mb-1.5">
-              <Users className="w-3.5 h-3.5" />
-            </div>
-            <p className="text-lg font-extrabold font-mono tabular-nums text-white leading-tight">
-              {totalTeamCount}
+      {/* Team Commission Wallet & Transfer Card */}
+      <section className="glass-card-strong rounded-2xl p-4 space-y-3.5 border border-[#D4AF37]/25">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Wallet className="w-3.5 h-3.5 text-[#F3E5AB]" />
+              Available Team Commission
             </p>
-            <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
-              Total Team Members
+            <p className="text-2xl font-extrabold font-mono tabular-nums text-[#F3E5AB] mt-1">
+              ₹{formatDecimal(availableTeamWallet, 2)}
             </p>
           </div>
+          <div className="text-right">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Total Team Earnings
+            </p>
+            <p className="text-sm font-extrabold font-mono tabular-nums text-emerald-400 mt-1">
+              ₹{formatDecimal(totalTeamEarnings, 2)}
+            </p>
+          </div>
+        </div>
 
+        <button
+          type="button"
+          onClick={handleTransferToMainWallet}
+          disabled={availableTeamWallet <= 0 || transferring}
+          className="w-full min-h-[42px] rounded-xl gold-btn disabled:opacity-45 font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-opacity"
+        >
+          {transferring ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Transferring...
+            </>
+          ) : (
+            <>
+              <ArrowRightLeft className="w-4 h-4" />
+              Transfer to Main Wallet
+            </>
+          )}
+        </button>
+      </section>
+
+      {/* Team Counts Stats Card */}
+      <section className="glass-card rounded-2xl p-4 space-y-3">
+        <div className="grid grid-cols-3 gap-2">
           <div className="rounded-xl glass-inset p-3 text-center">
             <div className="w-6 h-6 mx-auto rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center mb-1.5">
               <UserCheck className="w-3.5 h-3.5" />
             </div>
             <p className="text-lg font-extrabold font-mono tabular-nums text-emerald-400 leading-tight">
-              {activeMembersCount}
+              {level1Count}
             </p>
             <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
-              Active Members
+              Level 1 ({l1Rate}%)
             </p>
           </div>
 
           <div className="rounded-xl glass-inset p-3 text-center">
             <div className="w-6 h-6 mx-auto rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center mb-1.5">
-              <Award className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5" />
             </div>
-            <p className="text-base font-extrabold font-mono tabular-nums text-[#F3E5AB] leading-tight truncate">
-              ₹{formatDecimal(totalTeamCommission, 2)}
+            <p className="text-lg font-extrabold font-mono tabular-nums text-[#F3E5AB] leading-tight">
+              {level2Count}
             </p>
             <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
-              Total Commission
+              Level 2 ({l2Rate}%)
+            </p>
+          </div>
+
+          <div className="rounded-xl glass-inset p-3 text-center">
+            <div className="w-6 h-6 mx-auto rounded-lg bg-blue-500/15 text-blue-300 flex items-center justify-center mb-1.5">
+              <Award className="w-3.5 h-3.5" />
+            </div>
+            <p className="text-lg font-extrabold font-mono tabular-nums text-white leading-tight">
+              {totalTeamCount}
+            </p>
+            <p className="text-[10px] font-semibold text-slate-400 mt-0.5 leading-tight">
+              Total Team
             </p>
           </div>
         </div>
 
         <div className="pt-2.5 border-t border-[#D4AF37]/15 flex items-center justify-between text-xs">
           <div className="text-slate-400">
-            Team Volume:{' '}
+            Completed Team Volume:{' '}
             <span className="font-mono font-bold text-white tabular-nums">
               {summary ? formatDecimal(summary.totalTeamVolume, 2) : '0.00'} INR
             </span>
           </div>
-          <span className="text-[11px] text-slate-400 tabular-nums">
-            L1: {Math.max(summary?.levelACount || 0, liveReferrals.length)} · L2:{' '}
-            {summary?.levelBCount || 0}
-          </span>
         </div>
       </section>
 
@@ -244,14 +350,16 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
           <span className="text-xs font-bold uppercase tracking-wider text-[#F3E5AB]">
             Your Referral Code &amp; Link
           </span>
-          <span className="text-[11px] font-semibold text-emerald-400">Up to 6% Commission</span>
+          <span className="text-[11px] font-semibold text-emerald-400">
+            {l1Rate}% + {l2Rate}% Commission
+          </span>
         </div>
 
         {/* Referral Code Row */}
         <div className="rounded-xl glass-inset px-3 py-2.5 flex items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Referral Code
+              Unique Referral Code
             </p>
             <p className="text-sm font-mono font-extrabold text-[#F3E5AB] tracking-wider mt-0.5">
               {referralCode || '—'}
@@ -263,7 +371,11 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
             disabled={!referralCode}
             className="min-h-[34px] px-3 rounded-lg glass-card hover:border-[#D4AF37]/45 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
-            {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-[#F3E5AB]" />}
+            {copiedCode ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-[#F3E5AB]" />
+            )}
             {copiedCode ? 'Copied' : 'Copy Code'}
           </button>
         </div>
@@ -272,7 +384,7 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
         <div className="rounded-xl glass-inset px-3 py-2.5 space-y-2">
           <div className="min-w-0">
             <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Referral Invite Link
+              Shareable Invite Link
             </p>
             <p className="text-xs font-mono text-slate-200 truncate mt-0.5">{inviteLink}</p>
           </div>
@@ -302,7 +414,7 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#F3E5AB]" />
-            Team Benefits &amp; Rules
+            2-Level Earning Structure
           </h2>
           <span className="px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/30 text-[10px] font-bold text-[#F3E5AB]">
             Official Policy
@@ -311,55 +423,97 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
 
         <div className="space-y-2.5 text-xs">
           <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
-            <span className="w-7 h-7 rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center shrink-0 mt-0.5">
+            <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
               <Award className="w-3.5 h-3.5" />
             </span>
             <div className="min-w-0">
-              <p className="font-bold text-white">Team Transaction Commission</p>
+              <p className="font-bold text-white">Level 1 Direct Commission ({l1Rate}%)</p>
               <p className="text-slate-300 mt-0.5 leading-relaxed">
-                Earn referral commission on your team&apos;s completed transactions (up to 6%
-                commission structure as configured in the app).
+                Earn <span className="font-mono font-bold text-emerald-400">{l1Rate}%</span> on
+                every completed/approved Buy or Sell order placed by users you directly invite.
               </p>
             </div>
           </div>
 
           <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
-            <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-              <Activity className="w-3.5 h-3.5" />
+            <span className="w-7 h-7 rounded-lg bg-[#D4AF37]/15 text-[#F3E5AB] flex items-center justify-center shrink-0 mt-0.5">
+              <TrendingUp className="w-3.5 h-3.5" />
             </span>
             <div className="min-w-0">
-              <p className="font-bold text-white">Real-Time Member &amp; Bonus Tracking</p>
+              <p className="font-bold text-white">Level 2 Indirect Commission ({l2Rate}%)</p>
               <p className="text-slate-300 mt-0.5 leading-relaxed">
-                Instant tracking of referred members and commission history in real time.
+                Earn <span className="font-mono font-bold text-[#F3E5AB]">{l2Rate}%</span> on
+                every completed/approved Buy or Sell order placed by your Level 1 members&apos;
+                referrals.
               </p>
             </div>
           </div>
 
           <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
             <span className="w-7 h-7 rounded-lg bg-blue-500/15 text-blue-300 flex items-center justify-center shrink-0 mt-0.5">
-              <TrendingUp className="w-3.5 h-3.5" />
+              <Activity className="w-3.5 h-3.5" />
             </span>
             <div className="min-w-0">
-              <p className="font-bold text-white">Passive Daily Income</p>
+              <p className="font-bold text-white">Instant Team Wallet Transfer</p>
               <p className="text-slate-300 mt-0.5 leading-relaxed">
-                The more active members you invite, the higher your daily team earnings.
-              </p>
-            </div>
-          </div>
-
-          <div className="rounded-xl glass-inset p-3 flex items-start gap-2.5">
-            <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
-            </span>
-            <div className="min-w-0">
-              <p className="font-bold text-white">Fair &amp; Genuine Team Policy</p>
-              <p className="text-slate-300 mt-0.5 leading-relaxed">
-                Only genuine, active users count toward team rewards; fake or duplicate accounts are
-                automatically filtered out so real promoters get full benefits.
+                Commissions credit automatically into your Team Commission Wallet. Tap Transfer to
+                Main Wallet anytime to use your earnings.
               </p>
             </div>
           </div>
         </div>
+      </section>
+
+      {/* Commission History Section */}
+      <section className="glass-card rounded-2xl overflow-hidden">
+        <div className="px-4 py-3.5 border-b border-[#D4AF37]/15 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-white flex items-center gap-2">
+            <History className="w-4 h-4 text-[#F3E5AB]" />
+            Commission History
+          </h2>
+          <span className="text-xs text-slate-400 tabular-nums">
+            {commissionHistory.length} records
+          </span>
+        </div>
+
+        {commissionHistory.length === 0 ? (
+          <div className="py-8 px-5 text-center">
+            <p className="text-xs text-slate-400">
+              No commission payouts recorded yet. Earn {l1Rate}% (Level 1) and {l2Rate}% (Level 2)
+              when your team completes Buy or Sell orders.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-white/10">
+            {commissionHistory.map((item) => (
+              <div key={item.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                        item.level === 'Level 1'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-[#D4AF37]/15 text-[#F3E5AB]'
+                      }`}
+                    >
+                      {item.level} ({item.commissionRate}%)
+                    </span>
+                    <span className="text-xs font-bold text-white truncate">
+                      {item.senderName || `ID: ${item.senderUid.slice(0, 8)}`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">
+                    {item.orderType === 'BUY' ? 'Buy' : 'Sell'} {formatINR(item.orderAmount)} ·{' '}
+                    {formatDateTime(item.createdAt)}
+                  </p>
+                </div>
+                <p className="text-xs font-extrabold font-mono text-emerald-400 shrink-0 tabular-nums">
+                  +{formatINR(item.commissionAmount)}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Team Detail Section */}
@@ -383,7 +537,8 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
             </div>
             <p className="text-sm font-bold text-slate-300">No members yet</p>
             <p className="text-xs text-slate-400 mt-1 max-w-[260px]">
-              Share your invite link above to earn 0.5% commission when your referrals complete Buy orders.
+              Share your invite link above to earn {l1Rate}% (Level 1) &amp; {l2Rate}% (Level 2)
+              when your team completes Buy or Sell orders.
             </p>
           </div>
         ) : (
@@ -396,13 +551,13 @@ export const TeamTab = memo(function TeamTab({ user }: TeamTabProps) {
                       {member.name || 'iPay User'}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
                         member.level === 'A'
                           ? 'bg-emerald-500/15 text-emerald-400'
                           : 'bg-[#D4AF37]/15 text-[#F3E5AB]'
                       }`}
                     >
-                      Level {member.level} ({member.level === 'A' ? '0.5%' : '0.25%'})
+                      {member.level === 'A' ? `Level 1 (${l1Rate}%)` : `Level 2 (${l2Rate}%)`}
                     </span>
                   </div>
                   <p className="text-[11px] font-mono text-slate-400 mt-0.5 tabular-nums">

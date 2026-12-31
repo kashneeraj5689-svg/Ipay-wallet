@@ -87,6 +87,12 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
       showToast(msg, 'error');
       return;
     }
+    if (!referredBy.trim()) {
+      const msg = 'Valid Referral Code is required to register';
+      setAuthError(msg);
+      showToast(msg, 'error');
+      return;
+    }
 
     setLoading(true);
     try {
@@ -95,7 +101,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
         mobile: cleanRegMobile,
         email: email.trim() || undefined,
         password: regPassword,
-        referredBy,
+        referredBy: referredBy.trim(),
       });
       showToast('Account created! +88 INR Welcome Bonus credited.', 'success');
       onSuccess(user);
@@ -343,18 +349,22 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
 
               <div>
                 <label className="block text-xs font-semibold text-[#CBD2DC] mb-1.5">
-                  Referral Code <span className="font-normal text-[#8E96A4]">(Optional)</span>
+                  Referral Code <span className="text-rose-400">*</span>
                 </label>
                 <div className="relative">
                   <Ticket className="w-4 h-4 text-[#8E96A4] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
+                    required
                     value={referredBy}
-                    onChange={(e) => setReferredBy(e.target.value.toUpperCase())}
-                    placeholder="e.g. IPAYRAH2X"
+                    onChange={(e) => setReferredBy(e.target.value.trim().toUpperCase())}
+                    placeholder="e.g. X9K4M2P"
                     className="w-full min-h-[46px] pl-10 pr-4 rounded-2xl border border-[#D4AF37]/20 bg-[#0B0D10]/75 text-sm font-mono uppercase text-white placeholder:font-sans placeholder:normal-case placeholder:text-[#5F6775] focus:outline-none focus:border-[#D4AF37] transition-colors"
                   />
                 </div>
+                <p className="text-[11px] text-[#8E96A4] mt-1">
+                  Required to register. Ask an existing member for their invite code.
+                </p>
               </div>
 
               <div>

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Save, Upload, Loader2, QrCode, Trash2 } from 'lucide-react';
-import type { AppSettings } from '../../types/ipay';
-import { updateSettings } from '../../lib/database';
+import { Save, Upload, Loader2, QrCode, Trash2, RefreshCw, CheckCircle2 } from 'lucide-react';
+import type { AppSettings, ReferralSyncResult } from '../../types/ipay';
+import { syncExistingUsersAndPastReferrals, updateSettings } from '../../lib/database';
 import { compressImageToBase64, isValidSafeImageUrl } from '../../lib/utils';
 import { useToast } from '../Toast';
 
@@ -14,6 +14,12 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
   const { showToast } = useToast();
   const [commissionPercent, setCommissionPercent] = useState(
     String(settings?.commissionPercent ?? 2)
+  );
+  const [level1CommissionPercent, setLevel1CommissionPercent] = useState(
+    String(settings?.level1CommissionPercent ?? 0.9)
+  );
+  const [level2CommissionPercent, setLevel2CommissionPercent] = useState(
+    String(settings?.level2CommissionPercent ?? 0.45)
   );
   const [usdtRateInr, setUsdtRateInr] = useState(
     String(settings?.usdtRateInr ?? 117)
@@ -29,9 +35,13 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
   const [maxOrderAmount, setMaxOrderAmount] = useState(String(settings?.maxOrderAmount ?? 100000));
   const [adminQrUrl, setAdminQrUrl] = useState(settings?.adminQrUrl || '');
   const [saving, setSaving] = useState(false);
+  const [syncingReferrals, setSyncingReferrals] = useState(false);
+  const [syncResult, setSyncResult] = useState<ReferralSyncResult | null>(null);
 
   useEffect(() => {
     setCommissionPercent(String(settings?.commissionPercent ?? 2));
+    setLevel1CommissionPercent(String(settings?.level1CommissionPercent ?? 0.9));
+    setLevel2CommissionPercent(String(settings?.level2CommissionPercent ?? 0.45));
     setUsdtRateInr(String(settings?.usdtRateInr ?? 117));
     setUsdtTrc20Address(settings?.usdtTrc20Address || 'TX8k9QwR4vN2mP7sL5jK8yF3dH6cB9aE4xZ');
     setUsdtBep20Address(
@@ -58,12 +68,22 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const rate = Number(commissionPercent);
+    const l1Rate = Number(level1CommissionPercent);
+    const l2Rate = Number(level2CommissionPercent);
     const usdtRate = Number(usdtRateInr);
     const min = Number(minOrderAmount);
     const max = Number(maxOrderAmount);
 
     if (!Number.isFinite(rate) || rate < 0 || rate > 50) {
       showToast('Commission percentage must be between 0 and 50%.', 'error');
+      return;
+    }
+    if (!Number.isFinite(l1Rate) || l1Rate < 0 || l1Rate > 25) {
+      showToast('Level 1 referral commission must be between 0 and 25%.', 'error');
+      return;
+    }
+    if (!Number.isFinite(l2Rate) || l2Rate < 0 || l2Rate > 25) {
+      showToast('Level 2 referral commission must be between 0 and 25%.', 'error');
       return;
     }
     if (!Number.isFinite(usdtRate) || usdtRate < 50 || usdtRate > 500) {
@@ -83,6 +103,8 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
     try {
       const updated = await updateSettings({
         commissionPercent: rate,
+        level1CommissionPercent: l1Rate,
+        level2CommissionPercent: l2Rate,
         usdtRateInr: usdtRate,
         usdtTrc20Address: usdtTrc20Address.trim(),
         usdtBep20Address: usdtBep20Address.trim(),
@@ -97,6 +119,25 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
       showToast(err instanceof Error ? err.message : 'Unable to save settings.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncReferrals = async () => {
+    setSyncingReferrals(true);
+    try {
+      const result = await syncExistingUsersAndPastReferrals();
+      setSyncResult(result);
+      showToast(
+        `Sync complete: ${result.updatedCodes} codes generated, ${result.linkedLevel2} L2 links updated, ${result.syncedLinks} member records synced.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to sync users and referrals.',
+        'error'
+      );
+    } finally {
+      setSyncingReferrals(false);
     }
   };
 
@@ -116,7 +157,7 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
         <div className="grid grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Commission Percentage (%)
+              Order Commission Percentage (%)
             </label>
             <input
               type="number"
@@ -127,6 +168,38 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
               value={commissionPercent}
               onChange={(e) => setCommissionPercent(e.target.value)}
               className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-mono font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Level 1 Referral Commission (%)
+            </label>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              max="25"
+              required
+              value={level1CommissionPercent}
+              onChange={(e) => setLevel1CommissionPercent(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-mono font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Level 2 Referral Commission (%)
+            </label>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              max="25"
+              required
+              value={level2CommissionPercent}
+              onChange={(e) => setLevel2CommissionPercent(e.target.value)}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-[#F8FAFC] text-sm font-mono font-bold text-amber-700 focus:outline-none focus:ring-2 focus:ring-[#1E40AF]/25 focus:border-[#1E40AF] focus:bg-white"
             />
           </div>
 
@@ -293,6 +366,54 @@ export function AdminSettings({ settings, onUpdated }: AdminSettingsProps) {
           </button>
         </div>
       </form>
+
+      {/* Retroactive 2-Level Referral Sync Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-[#0F172A]">
+              2-Level Referral &amp; User Sync
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Assigns unique random alphanumeric referral codes to any existing user missing one,
+              indexes codes, links missing Level 2 uplines, and backfills team member records
+              without duplicating any paid balances.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncReferrals}
+            disabled={syncingReferrals}
+            className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer whitespace-nowrap"
+          >
+            {syncingReferrals ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Syncing...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                Sync Existing Users &amp; Past Referrals
+              </>
+            )}
+          </button>
+        </div>
+
+        {syncResult && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-start gap-2.5 text-xs text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold">Last Sync Summary ({syncResult.totalUsers} users scanned)</p>
+              <p className="font-mono tabular-nums">
+                New codes: {syncResult.updatedCodes} · Indexed codes: {syncResult.indexedCodes} ·
+                Level 2 links added: {syncResult.linkedLevel2} · Team records backfilled:{' '}
+                {syncResult.syncedLinks}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

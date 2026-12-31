@@ -39,7 +39,7 @@ import {
   writeLocalStore,
 } from './core';
 import { getUserOrders } from './orders';
-import { creditReferralCommissionsForBuyOrderRtdb } from './team';
+import { creditReferralCommissionsForOrderRtdb } from './team';
 import { ensureAdminFirebaseAuth, getUserById } from './users';
 import type {
   AppealRecord,
@@ -837,8 +837,11 @@ export async function releaseEscrowBySeller(input: {
 
     await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
 
-    if (marketItem.buyerOrderId) {
-      await creditReferralCommissionsForBuyOrderRtdb(db, marketItem.buyerOrderId, now);
+    const commissionOrderIds = Array.from(
+      new Set([marketItem.buyerOrderId, marketItem.sellerOrderId].filter(Boolean) as string[])
+    );
+    for (const oid of commissionOrderIds) {
+      await creditReferralCommissionsForOrderRtdb(db, oid, now);
     }
 
     const finalizedOrder: MarketOrder = {
@@ -1390,8 +1393,17 @@ export async function resolveAppeal(input: {
       await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
     }
 
-    if (buyerOrderIdToCredit) {
-      await creditReferralCommissionsForBuyOrderRtdb(db, buyerOrderIdToCredit, now);
+    if (input.resolution === 'resolved_buyer') {
+      const idsToCredit = Array.from(
+        new Set(
+          [marketItem?.buyerOrderId, marketItem?.sellerOrderId, appeal.orderId, buyerOrderIdToCredit].filter(
+            (id): id is string => Boolean(id)
+          )
+        )
+      );
+      for (const oid of idsToCredit) {
+        await creditReferralCommissionsForOrderRtdb(db, oid, now);
+      }
     }
   } catch (err) {
     if (isPermissionDeniedError(err)) {
@@ -2300,8 +2312,15 @@ export async function adminReleaseMarketOrder(marketOrderId: string): Promise<{
       await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
     }
 
-    if (buyerOrderIdToCredit) {
-      await creditReferralCommissionsForBuyOrderRtdb(db, buyerOrderIdToCredit, now);
+    const releaseCommissionIds = Array.from(
+      new Set(
+        [buyerOrderIdToCredit, marketItem.buyerOrderId, marketItem.sellerOrderId].filter(
+          (id): id is string => Boolean(id)
+        )
+      )
+    );
+    for (const oid of releaseCommissionIds) {
+      await creditReferralCommissionsForOrderRtdb(db, oid, now);
     }
 
     return { creditedBuyerName, creditedAmount };

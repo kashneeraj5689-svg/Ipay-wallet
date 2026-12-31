@@ -128,8 +128,14 @@ export {
 } from './db/usdt';
 
 export {
+  creditReferralCommissionsForOrderRtdb,
+  generateUniqueReferralCodeRtdb,
   getTeamSummary,
   markNotificationRead,
+  resolveUserByReferralCodeRtdb,
+  subscribeUserCommissionHistoryRealtime,
   subscribeUserNotificationsRealtime,
   subscribeUserReferralsRealtime,
+  syncExistingUsersAndPastReferrals,
+  transferTeamCommissionToMainWallet,
 } from './db/team';

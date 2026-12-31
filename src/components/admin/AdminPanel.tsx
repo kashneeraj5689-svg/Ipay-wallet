@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -52,6 +52,7 @@ import {
   subscribeAdminUsdtOrdersRealtime,
   subscribeAllUsersRealtime,
   subscribeMarketOrdersRealtime,
+  syncExistingUsersAndPastReferrals,
 } from '../../lib/database';
 import { getReadableFirebaseError } from '../../lib/firebase';
 import { AdminOverview } from './AdminOverview';
@@ -120,6 +121,7 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
   } | null>(null);
 
   const actorRole: UserRole = 'admin';
+  const didAutoSyncReferralsRef = useRef(false);
 
   useEffect(() => {
     const meta = document.querySelector('meta[name="viewport"]');
@@ -366,6 +368,13 @@ export function AdminPanel({ onLogout }: AdminPanelProps) {
         );
 
         await fetchStaticAndAppealCollections();
+
+        if (!didAutoSyncReferralsRef.current) {
+          didAutoSyncReferralsRef.current = true;
+          void syncExistingUsersAndPastReferrals().catch((err) => {
+            console.warn('Silent referral migration check skipped:', err);
+          });
+        }
       } catch (err) {
         if (active) {
           showToast(

@@ -36,7 +36,7 @@ import {
   writeLocalStore,
 } from './core';
 import { resolveActiveUpiFromNodes } from './payments';
-import { creditReferralCommissionsForBuyOrderRtdb } from './team';
+import { creditReferralCommissionsForOrderRtdb } from './team';
 import { ensureAdminFirebaseAuth, getUserById } from './users';
 import type {
   BankAccount,
@@ -889,6 +889,7 @@ export async function approveOrder(orderId: string): Promise<void> {
 
   let approvedOrderType: 'BUY' | 'SELL' | 'sell_inr' = 'BUY';
   let buyerOrderToCreditReferral = '';
+  let sellerOrderToCreditReferral = '';
 
   try {
     const orderRef = ref(db, `orders/${orderId}`);
@@ -1066,6 +1067,7 @@ export async function approveOrder(orderId: string): Promise<void> {
             updates[`orders/${linkedSellerOrderId}/buyerName`] = order.userName;
             updates[`orders/${linkedSellerOrderId}/buyerOrderId`] = orderId;
             updates[`orders/${linkedSellerOrderId}/utrNumber`] = order.utrNumber || '';
+            sellerOrderToCreditReferral = linkedSellerOrderId;
           }
         }
       }
@@ -1265,8 +1267,22 @@ export async function approveOrder(orderId: string): Promise<void> {
     throw new Error(getReadableFirebaseError(err, 'Unable to approve order.'));
   }
 
-  if (approvedOrderType === 'BUY' || buyerOrderToCreditReferral) {
-    await creditReferralCommissionsForBuyOrderRtdb(db, buyerOrderToCreditReferral || orderId, now);
+  const idsToCredit = Array.from(
+    new Set(
+      [orderId, buyerOrderToCreditReferral, sellerOrderToCreditReferral].filter(
+        (id): id is string => Boolean(id)
+      )
+    )
+  );
+  if (
+    approvedOrderType === 'BUY' ||
+    approvedOrderType === 'SELL' ||
+    approvedOrderType === 'sell_inr' ||
+    idsToCredit.length > 0
+  ) {
+    for (const oid of idsToCredit) {
+      await creditReferralCommissionsForOrderRtdb(db, oid, now);
+    }
   }
 }
 
@@ -1284,13 +1300,16 @@ export async function adminCompleteOrder(orderId: string): Promise<void> {
     if (existing.status === 'pending' || existing.status === 'payment_submitted') {
       await approveOrder(orderId);
       await withRtdbTimeout(update(orderRef, { status: 'completed', completedAt: now }));
+      await creditReferralCommissionsForOrderRtdb(db, orderId, now);
       return;
     }
     if (existing.status === 'approved') {
       await withRtdbTimeout(update(orderRef, { status: 'completed', completedAt: now }));
+      await creditReferralCommissionsForOrderRtdb(db, orderId, now);
       return;
     }
     if (existing.status === 'completed') {
+      await creditReferralCommissionsForOrderRtdb(db, orderId, now);
       return;
     }
     throw new Error(`Cannot mark order with status "${existing.status}" as completed.`);

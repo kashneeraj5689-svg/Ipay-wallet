@@ -29,6 +29,7 @@ import type {
   AppNotification,
   AppSettings,
   BankAccount,
+  CommissionHistoryRecord,
   MarketOrder,
   MarketOrderStatus,
   OrderRecord,
@@ -47,6 +48,8 @@ import { isValidSafeImageUrl } from '../utils';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   commissionPercent: 2,
+  level1CommissionPercent: 0.9,
+  level2CommissionPercent: 0.45,
   usdtRateInr: 117,
   usdtTrc20Address: 'TX8k9QwR4vN2mP7sL5jK8yF3dH6cB9aE4xZ',
   usdtBep20Address: '0x742d35Cc6634C0532925a3b844Bc454e4438f44e',
@@ -113,6 +116,7 @@ export interface LocalRtdbShape {
   transactions: Record<string, Record<string, Omit<TransactionRecord, 'id'>>>;
   recentActivity: Record<string, Omit<TransactionRecord, 'id'>>;
   referrals: Record<string, LocalReferralNode>;
+  commissionHistory: Record<string, Record<string, Omit<CommissionHistoryRecord, 'id'>>>;
   settings: AppSettings & { usdtDepositConfig?: UsdtDepositConfig };
 }
 
@@ -130,8 +134,11 @@ export function buildFixedAdminUser(): UserRecord {
     frozenBalance: 0,
     appealHoldBalance: 0,
     totalCommission: 0,
+    teamCommissionWallet: 0,
+    totalTeamEarnings: 0,
     referralCode: 'ADMIN',
     referredBy: '',
+    level2Upline: '',
     status: 'active',
     createdAt: 0,
   };
@@ -168,6 +175,7 @@ export function readLocalStore(): LocalRtdbShape {
         transactions: parsed.transactions || {},
         recentActivity: parsed.recentActivity || {},
         referrals: parsed.referrals || {},
+        commissionHistory: parsed.commissionHistory || {},
         settings: {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings || {}),
@@ -195,6 +203,7 @@ export function readLocalStore(): LocalRtdbShape {
     transactions: {},
     recentActivity: {},
     referrals: {},
+    commissionHistory: {},
     settings: {
       ...DEFAULT_SETTINGS,
       usdtDepositConfig: { ...DEFAULT_USDT_DEPOSIT_CONFIG },
@@ -302,8 +311,11 @@ export function normalizeUserRecord(
     frozenBalance: Number(raw.frozenBalance || 0),
     appealHoldBalance: Number(raw.appealHoldBalance || 0),
     totalCommission: Number(raw.totalCommission || 0),
+    teamCommissionWallet: Number(raw.teamCommissionWallet ?? 0),
+    totalTeamEarnings: Number(raw.totalTeamEarnings ?? raw.totalCommission ?? 0),
     referralCode: String(raw.referralCode || ''),
     referredBy: String(raw.referredBy || ''),
+    level2Upline: String(raw.level2Upline || ''),
     status: raw.status === 'blocked' ? 'blocked' : 'active',
     createdAt: parseTimestampMs(raw.createdAt),
     lastIp: typeof raw.lastIp === 'string' ? raw.lastIp : undefined,
@@ -948,8 +960,16 @@ export async function getSettings(): Promise<AppSettings> {
 }
 
 export async function updateSettings(next: AppSettings): Promise<AppSettings> {
+  const l1Rate = Number(
+    next.level1CommissionPercent ?? DEFAULT_SETTINGS.level1CommissionPercent ?? 0.9
+  );
+  const l2Rate = Number(
+    next.level2CommissionPercent ?? DEFAULT_SETTINGS.level2CommissionPercent ?? 0.45
+  );
   const clean: AppSettings = {
     commissionPercent: Number(next.commissionPercent || 0),
+    level1CommissionPercent: Number.isFinite(l1Rate) && l1Rate >= 0 ? Math.round(l1Rate * 1000) / 1000 : 0.9,
+    level2CommissionPercent: Number.isFinite(l2Rate) && l2Rate >= 0 ? Math.round(l2Rate * 1000) / 1000 : 0.45,
     usdtRateInr: Number(next.usdtRateInr || 117),
     usdtTrc20Address: (next.usdtTrc20Address || DEFAULT_SETTINGS.usdtTrc20Address || '').trim(),
     usdtBep20Address: (next.usdtBep20Address || DEFAULT_SETTINGS.usdtBep20Address || '').trim(),

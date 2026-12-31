@@ -54,7 +54,12 @@ import {
   withRtdbTimeout,
   writeLocalStore,
 } from './core';
-import { syncReferralOnRegisterLocal, syncReferralOnRegisterRtdb } from './team';
+import {
+  generateUniqueReferralCodeRtdb,
+  resolveUserByReferralCodeRtdb,
+  syncReferralOnRegisterLocal,
+  syncReferralOnRegisterRtdb,
+} from './team';
 import type { TransactionType, UserRecord, UserRole, UserStatus } from '../../types/ipay';
 import { generateReferralCode, hashPassword, verifyPassword } from '../utils';
 
@@ -273,7 +278,8 @@ export async function registerUser(input: {
   const name = input.name.trim();
   const mobile = input.mobile.replace(/\D/g, '');
   const email = (input.email || '').trim().toLowerCase();
-  const referredBy = (input.referredBy || '').trim().toUpperCase();
+  const referredByInput = (input.referredBy || '').trim();
+  const referredByCode = referredByInput.toUpperCase();
 
   if (mobile === ADMIN_MOBILE) {
     throw new Error('This mobile number is reserved');
@@ -285,12 +291,30 @@ export async function registerUser(input: {
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Please enter a valid email address.');
   }
+  if (!referredByInput) {
+    throw new Error('Valid Referral Code is required to register');
+  }
   if (input.password.length < 6) {
     throw new Error('Password must be at least 6 characters long.');
   }
   if (input.password.length > 128) {
     throw new Error('Password must be 128 characters or fewer.');
   }
+
+  // Strictly validate the referral code against existing users BEFORE creating the Auth account
+  const db = getRealtimeDb();
+  const level1User = await resolveUserByReferralCodeRtdb(db, referredByInput);
+  if (!level1User) {
+    throw new Error('Valid Referral Code is required to register');
+  }
+
+  const level2Ref = (level1User.referredBy || '').trim();
+  const level2User = level2Ref
+    ? await resolveUserByReferralCodeRtdb(db, level2Ref)
+    : null;
+  const resolvedLevel2Uid =
+    level2User && level2User.uid !== level1User.uid ? level2User.uid : '';
+  const storedReferredBy = level1User.referralCode || referredByCode || level1User.uid;
 
   const authEmail = `${mobile}@ipay.com`;
   const auth = getFirebaseAuth();
@@ -309,7 +333,7 @@ export async function registerUser(input: {
   const uid = cred.user.uid;
   const now = Date.now();
   const hashedPassword = await hashPassword(input.password);
-  const referralCode = generateReferralCode(name);
+  const referralCode = await generateUniqueReferralCodeRtdb(db);
 
   const userDocBody: Omit<UserRecord, 'uid'> = {
     name,
@@ -327,13 +351,15 @@ export async function registerUser(input: {
     frozenBalance: 0,
     appealHoldBalance: 0,
     totalCommission: 0,
+    teamCommissionWallet: 0,
+    totalTeamEarnings: 0,
     referralCode,
-    referredBy,
+    referredBy: storedReferredBy,
+    level2Upline: resolvedLevel2Uid,
     status: 'active',
     createdAt: now,
   };
 
-  const db = getRealtimeDb();
   try {
     await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...userDocBody })));
   } catch (err) {
@@ -368,9 +394,7 @@ export async function registerUser(input: {
     })
   ).catch(() => {});
 
-  if (referredBy) {
-    await syncReferralOnRegisterRtdb(db, uid, userDocBody);
-  }
+  await syncReferralOnRegisterRtdb(db, uid, userDocBody, level1User, level2User);
 
   void recordUserSessionTracking(uid).catch(() => {});
   return saveUserToLocalStore(uid, userDocBody, now);
