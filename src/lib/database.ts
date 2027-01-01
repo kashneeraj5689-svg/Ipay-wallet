@@ -138,4 +138,5 @@ export {
   subscribeUserReferralsRealtime,
   syncExistingUsersAndPastReferrals,
   transferTeamCommissionToMainWallet,
+  validateReferralCodeForSignupRtdb,
 } from './db/team';

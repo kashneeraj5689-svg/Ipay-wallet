@@ -51,6 +51,10 @@ export interface UserRecord {
   referralCode: string;
   referredBy: string;
   level2Upline?: string;
+  teamCount?: number;
+  level1Count?: number;
+  level2Count?: number;
+  lastReferralAt?: number;
   status: UserStatus;
   createdAt: number;
   lastIp?: string;

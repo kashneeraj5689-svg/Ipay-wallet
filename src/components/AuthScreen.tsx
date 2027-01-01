@@ -95,15 +95,24 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
     }
 
     setLoading(true);
+    let partialWarning = '';
     try {
       const user = await registerUser({
         name,
         mobile: cleanRegMobile,
         email: email.trim() || undefined,
         password: regPassword,
-        referredBy: referredBy.trim(),
+        referredBy: referredBy.trim().toUpperCase(),
+        onWarning: (msg) => {
+          partialWarning = msg;
+          console.error('[AuthScreen] Signup partial write warning:', msg);
+        },
       });
-      showToast('Account created! +88 INR Welcome Bonus credited.', 'success');
+      if (partialWarning) {
+        showToast(partialWarning, 'info', 8000);
+      } else {
+        showToast('Account created! +88 INR Welcome Bonus credited.', 'success');
+      }
       onSuccess(user);
     } catch (err) {
       const msg = getReadableFirebaseError(err, 'Registration failed. Unable to save account.');

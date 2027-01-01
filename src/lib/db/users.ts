@@ -55,10 +55,12 @@ import {
   writeLocalStore,
 } from './core';
 import {
+  formatFirebaseErrorDetail,
   generateUniqueReferralCodeRtdb,
   resolveUserByReferralCodeRtdb,
   syncReferralOnRegisterLocal,
   syncReferralOnRegisterRtdb,
+  validateReferralCodeForSignupRtdb,
 } from './team';
 import type { TransactionType, UserRecord, UserRole, UserStatus } from '../../types/ipay';
 import { generateReferralCode, hashPassword, verifyPassword } from '../utils';
@@ -274,6 +276,7 @@ export async function registerUser(input: {
   email?: string;
   password: string;
   referredBy?: string;
+  onWarning?: (warningMessage: string) => void;
 }): Promise<UserRecord> {
   const name = input.name.trim();
   const mobile = input.mobile.replace(/\D/g, '');
@@ -291,7 +294,7 @@ export async function registerUser(input: {
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error('Please enter a valid email address.');
   }
-  if (!referredByInput) {
+  if (!referredByCode) {
     throw new Error('Valid Referral Code is required to register');
   }
   if (input.password.length < 6) {
@@ -301,10 +304,19 @@ export async function registerUser(input: {
     throw new Error('Password must be 128 characters or fewer.');
   }
 
-  // Strictly validate the referral code against existing users BEFORE creating the Auth account
+  // 1. Pre-signup validation: check referralCodes/{CODE} or users without failing on permissions
   const db = getRealtimeDb();
-  const level1User = await resolveUserByReferralCodeRtdb(db, referredByInput);
+  const validation = await validateReferralCodeForSignupRtdb(db, referredByCode);
+  let level1User = validation.user;
+
   if (!level1User) {
+    if (validation.permissionDenied) {
+      const detail = validation.errors.join(' | ') || 'PERMISSION_DENIED';
+      console.error('[Signup] Referral validation blocked by RTDB rules:', detail);
+      throw new Error(
+        `Unable to verify referral code due to database permissions (${detail}). Please allow read access on referralCodes/${referredByCode}.`
+      );
+    }
     throw new Error('Valid Referral Code is required to register');
   }
 
@@ -325,7 +337,9 @@ export async function registerUser(input: {
       createUserWithEmailAndPassword(auth, authEmail, input.password),
       10000
     );
-    await updateProfile(cred.user, { displayName: name }).catch(() => {});
+    await updateProfile(cred.user, { displayName: name }).catch((err) => {
+      console.warn('[Signup] updateProfile warning:', formatFirebaseErrorDetail(err));
+    });
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err, 'Unable to create your authentication account.'));
   }
@@ -334,6 +348,7 @@ export async function registerUser(input: {
   const now = Date.now();
   const hashedPassword = await hashPassword(input.password);
   const referralCode = await generateUniqueReferralCodeRtdb(db);
+  const postSignupWarnings: string[] = [];
 
   const userDocBody: Omit<UserRecord, 'uid'> = {
     name,
@@ -356,13 +371,18 @@ export async function registerUser(input: {
     referralCode,
     referredBy: storedReferredBy,
     level2Upline: resolvedLevel2Uid,
+    teamCount: 0,
+    level1Count: 0,
+    level2Count: 0,
     status: 'active',
     createdAt: now,
   };
 
+  // Primary write: save new user's profile in users/{newUid}
   try {
     await withRtdbTimeout(set(ref(db, `users/${uid}`), stripUndefinedDeep({ uid, ...userDocBody })));
   } catch (err) {
+    console.error(`[Signup] Primary write users/${uid} failed:`, formatFirebaseErrorDetail(err));
     await cred.user.delete().catch(() => {});
     if (isPermissionDeniedError(err)) {
       handleDatabaseError(err, OperationType.CREATE, `users/${uid}`);
@@ -375,29 +395,71 @@ export async function registerUser(input: {
     );
   }
 
-  await appendTransactionRtdb(db, {
-    uid,
-    type: 'welcome_bonus',
-    title: NEW_USER_BONUS_TITLE,
-    message: `Welcome bonus +₹${NEW_USER_BONUS_INR} credited to your wallet.`,
-    status: 'approved',
-    amount: NEW_USER_BONUS_INR,
-    balanceAfter: NEW_USER_BONUS_INR,
-    createdAt: now,
-    tokenKind: 'bonus',
+  // Secondary write 1: save new user's code mapping in referralCodes/{newUserCode}
+  try {
+    await withRtdbTimeout(
+      set(ref(db, `referralCodes/${referralCode}`), {
+        ownerUid: uid,
+        referralCode,
+        name,
+        referredBy: storedReferredBy,
+        createdAt: now,
+      })
+    );
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(`[Signup] Failed saving referralCodes/${referralCode}:`, detail);
+    postSignupWarnings.push(`referralCodes/${referralCode}: ${detail}`);
+  }
+
+  // Secondary write 2: log welcome bonus transaction (never breaks signup if rules block it)
+  try {
+    await appendTransactionRtdb(db, {
+      uid,
+      type: 'welcome_bonus',
+      title: NEW_USER_BONUS_TITLE,
+      message: `Welcome bonus +₹${NEW_USER_BONUS_INR} credited to your wallet.`,
+      status: 'approved',
+      amount: NEW_USER_BONUS_INR,
+      balanceAfter: NEW_USER_BONUS_INR,
+      createdAt: now,
+      tokenKind: 'bonus',
+    });
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(`[Signup] Failed logging welcome bonus transaction for ${uid}:`, detail);
+    postSignupWarnings.push(`welcome bonus log: ${detail}`);
+  }
+
+  // Secondary write 3: add record in referrals + update referrer's team data in users/{referrerUid}
+  try {
+    const syncRes = await syncReferralOnRegisterRtdb(db, uid, userDocBody, level1User, level2User);
+    if (syncRes.warnings.length > 0) {
+      postSignupWarnings.push(...syncRes.warnings);
+    }
+    if (syncRes.level2User && !userDocBody.level2Upline) {
+      userDocBody.level2Upline = syncRes.level2User.uid;
+    }
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(`[Signup] Unexpected error linking referral for ${uid}:`, detail);
+    postSignupWarnings.push(`referral link: ${detail}`);
+  }
+
+  // Save locally so dashboard has fresh state right away
+  const savedUser = saveUserToLocalStore(uid, userDocBody, now);
+
+  if (postSignupWarnings.length > 0) {
+    const summaryMsg = `Account created, but some secondary sync updates failed: ${postSignupWarnings.join('; ')}`;
+    console.error('[Signup] Partial write warnings:', summaryMsg);
+    input.onWarning?.(summaryMsg);
+  }
+
+  void recordUserSessionTracking(uid).catch((err) => {
+    console.warn('[Signup] Session tracking warning:', formatFirebaseErrorDetail(err));
   });
 
-  await withRtdbTimeout(
-    set(ref(db, `referralCodes/${referralCode}`), {
-      ownerUid: uid,
-      createdAt: now,
-    })
-  ).catch(() => {});
-
-  await syncReferralOnRegisterRtdb(db, uid, userDocBody, level1User, level2User);
-
-  void recordUserSessionTracking(uid).catch(() => {});
-  return saveUserToLocalStore(uid, userDocBody, now);
+  return savedUser;
 }
 
 export async function loginUser(mobileInput: string, password: string): Promise<UserRecord> {

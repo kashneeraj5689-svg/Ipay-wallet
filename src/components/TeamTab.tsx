@@ -209,11 +209,13 @@ export const TeamTab = memo(function TeamTab({ user, settings, onUserUpdated }: 
 
     const l1 = Math.max(
       summary?.levelACount || 0,
-      members.filter((m) => m.level === 'A').length
+      members.filter((m) => m.level === 'A').length,
+      Number(user?.level1Count || 0)
     );
     const l2 = Math.max(
       summary?.levelBCount || 0,
-      members.filter((m) => m.level === 'B').length
+      members.filter((m) => m.level === 'B').length,
+      Number(user?.level2Count || 0)
     );
 
     const earnings = Math.max(
@@ -226,10 +228,18 @@ export const TeamTab = memo(function TeamTab({ user, settings, onUserUpdated }: 
       displayMembers: members,
       level1Count: l1,
       level2Count: l2,
-      totalTeamCount: l1 + l2,
+      totalTeamCount: Math.max(l1 + l2, Number(user?.teamCount || 0)),
       totalTeamEarnings: earnings,
     };
-  }, [summary, liveReferrals, user?.totalTeamEarnings, user?.totalCommission]);
+  }, [
+    summary,
+    liveReferrals,
+    user?.totalTeamEarnings,
+    user?.totalCommission,
+    user?.level1Count,
+    user?.level2Count,
+    user?.teamCount,
+  ]);
 
   return (
     <div className="space-y-4">

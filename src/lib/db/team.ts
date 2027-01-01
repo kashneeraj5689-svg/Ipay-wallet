@@ -1,4 +1,5 @@
 import {
+  equalTo,
   get,
   limitToLast,
   onValue,
@@ -164,59 +165,173 @@ export function syncReferralOnRegisterLocal(
   };
 }
 
+export function formatFirebaseErrorDetail(err: unknown): string {
+  if (!err) return 'Unknown Firebase error';
+  const code = (err as { code?: unknown }).code;
+  const message = err instanceof Error ? err.message : String(err);
+  if (code) {
+    return `[${String(code)}] ${message}`;
+  }
+  return message;
+}
+
+function parseReferralCodeNode(
+  cleanCode: string,
+  val: unknown
+): { ownerUid: string; referredBy: string; name: string } | null {
+  if (!val) return null;
+  if (typeof val === 'string' && val.trim()) {
+    return { ownerUid: val.trim(), referredBy: '', name: 'iPay User' };
+  }
+  if (typeof val === 'object') {
+    const obj = val as {
+      ownerUid?: unknown;
+      uid?: unknown;
+      referredBy?: unknown;
+      name?: unknown;
+    };
+    const ownerUid = String(obj.ownerUid || obj.uid || '').trim();
+    if (!ownerUid) return null;
+    return {
+      ownerUid,
+      referredBy: String(obj.referredBy || '').trim(),
+      name: String(obj.name || 'iPay User'),
+    };
+  }
+  return null;
+}
+
+export interface ReferralValidationResult {
+  user: UserRecord | null;
+  permissionDenied: boolean;
+  errors: string[];
+}
+
 /**
- * Resolves an existing user by referral code (case-insensitive) OR UID.
- * Checks `referralCodes/{code}`, direct `users/{id}`, and falls back to scanning `users`.
+ * Pre-signup safe validation checking `referralCodes/{CODE}` (trimmed uppercase)
+ * and `users` without failing hard when one path denies unauthenticated reads.
  */
-export async function resolveUserByReferralCodeRtdb(
+export async function validateReferralCodeForSignupRtdb(
   db: Database,
   codeOrUid: string
-): Promise<UserRecord | null> {
+): Promise<ReferralValidationResult> {
   const raw = (codeOrUid || '').trim();
-  if (!raw) return null;
+  if (!raw) {
+    return { user: null, permissionDenied: false, errors: [] };
+  }
   const cleanCode = raw.toUpperCase();
+  const errors: string[] = [];
+  let sawPermissionDenied = false;
 
-  // 1. Check referralCodes index (fast path)
-  try {
-    const codeSnap = await withRtdbTimeout(get(ref(db, `referralCodes/${cleanCode}`)));
-    if (codeSnap.exists()) {
-      const ownerUid = String((codeSnap.val() as { ownerUid?: string }).ownerUid || '');
-      if (ownerUid) {
-        const userSnap = await withRtdbTimeout(get(ref(db, `users/${ownerUid}`)));
-        if (userSnap.exists()) {
-          return normalizeUserRecord(
-            ownerUid,
-            userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
-              phone?: unknown;
-              balance?: unknown;
+  const buildStubUser = (
+    ownerUid: string,
+    code: string,
+    referredBy = '',
+    name = 'iPay User'
+  ): UserRecord =>
+    normalizeUserRecord(ownerUid, {
+      name,
+      referralCode: code,
+      referredBy,
+      status: 'active',
+    });
+
+  // 1. Primary fast check: referralCodes/{CODE}
+  if (!/[.#$[\]/]/.test(cleanCode)) {
+    try {
+      const codeSnap = await withRtdbTimeout(get(ref(db, `referralCodes/${cleanCode}`)));
+      if (codeSnap.exists()) {
+        const parsed = parseReferralCodeNode(cleanCode, codeSnap.val());
+        if (parsed) {
+          // Try enriching from users/{ownerUid}, but NEVER reject a valid referralCodes match on permissions
+          try {
+            const userSnap = await withRtdbTimeout(get(ref(db, `users/${parsed.ownerUid}`)));
+            if (userSnap.exists()) {
+              return {
+                user: normalizeUserRecord(
+                  parsed.ownerUid,
+                  userSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+                    phone?: unknown;
+                    balance?: unknown;
+                  }
+                ),
+                permissionDenied: false,
+                errors,
+              };
             }
-          );
+          } catch (userErr) {
+            const detail = formatFirebaseErrorDetail(userErr);
+            console.warn(
+              `[ReferralValidation] Found referralCodes/${cleanCode} -> ${parsed.ownerUid}, but reading users/${parsed.ownerUid} failed:`,
+              detail
+            );
+            errors.push(`users/${parsed.ownerUid}: ${detail}`);
+          }
+
+          return {
+            user: buildStubUser(parsed.ownerUid, cleanCode, parsed.referredBy, parsed.name),
+            permissionDenied: false,
+            errors,
+          };
         }
       }
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      if (isPermissionDeniedError(err)) sawPermissionDenied = true;
+      console.warn(`[ReferralValidation] Failed reading referralCodes/${cleanCode}:`, detail);
+      errors.push(`referralCodes/${cleanCode}: ${detail}`);
     }
-  } catch {
-    // fallback below
   }
 
-  // 2. Check direct UID lookup (handles UID-based referredBy / level2Upline)
+  // 2. Targeted indexed query on users node by referralCode
+  try {
+    const q = query(ref(db, 'users'), orderByChild('referralCode'), equalTo(cleanCode));
+    const qSnap = await withRtdbTimeout(get(q));
+    if (qSnap.exists()) {
+      const entries = snapshotEntries<
+        Partial<Omit<UserRecord, 'uid'>> & { phone?: unknown; balance?: unknown }
+      >(qSnap);
+      if (entries.length > 0) {
+        return {
+          user: normalizeUserRecord(entries[0].id, entries[0].data),
+          permissionDenied: false,
+          errors,
+        };
+      }
+    }
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    if (isPermissionDeniedError(err)) sawPermissionDenied = true;
+    console.warn(`[ReferralValidation] Indexed query users(referralCode=${cleanCode}) failed:`, detail);
+    errors.push(`users query: ${detail}`);
+  }
+
+  // 3. Direct UID lookup (handles UID-based referredBy / level2Upline)
   if (!/[.#$[\]/]/.test(raw)) {
     try {
       const directSnap = await withRtdbTimeout(get(ref(db, `users/${raw}`)));
       if (directSnap.exists()) {
-        return normalizeUserRecord(
-          raw,
-          directSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
-            phone?: unknown;
-            balance?: unknown;
-          }
-        );
+        return {
+          user: normalizeUserRecord(
+            raw,
+            directSnap.val() as Partial<Omit<UserRecord, 'uid'>> & {
+              phone?: unknown;
+              balance?: unknown;
+            }
+          ),
+          permissionDenied: false,
+          errors,
+        };
       }
-    } catch {
-      // fallback below
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      if (isPermissionDeniedError(err)) sawPermissionDenied = true;
+      console.warn(`[ReferralValidation] Direct lookup users/${raw} failed:`, detail);
+      errors.push(`users/${raw}: ${detail}`);
     }
   }
 
-  // 3. Scan RTDB users node for legacy users missing referralCodes index
+  // 4. Fallback scan of RTDB users node for legacy/mixed-case codes
   try {
     const usersSnap = await withRtdbTimeout(get(ref(db, 'users')));
     if (usersSnap.exists()) {
@@ -228,20 +343,119 @@ export async function resolveUserByReferralCodeRtdb(
           id === raw || (data?.referralCode || '').trim().toUpperCase() === cleanCode
       );
       if (found) {
-        return normalizeUserRecord(found.id, found.data);
+        return {
+          user: normalizeUserRecord(found.id, found.data),
+          permissionDenied: false,
+          errors,
+        };
       }
+      // We successfully read users and the code genuinely does not exist
+      return { user: null, permissionDenied: false, errors };
     }
-  } catch {
-    // fallback below
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    if (isPermissionDeniedError(err)) sawPermissionDenied = true;
+    console.warn('[ReferralValidation] Full scan of users node failed:', detail);
+    errors.push(`users scan: ${detail}`);
   }
 
-  // 4. Local cache fallback
+  // 5. Local cache fallback
   const store = readLocalStore();
   const entry = Object.entries(store.users).find(
     ([uid, u]) =>
       u && (uid === raw || (u.referralCode || '').trim().toUpperCase() === cleanCode)
   );
-  return entry ? normalizeUserRecord(entry[0], entry[1]) : null;
+  if (entry) {
+    return {
+      user: normalizeUserRecord(entry[0], entry[1]),
+      permissionDenied: false,
+      errors,
+    };
+  }
+
+  return {
+    user: null,
+    permissionDenied: sawPermissionDenied,
+    errors,
+  };
+}
+
+/**
+ * Resolves an existing user by referral code (case-insensitive) OR UID.
+ * Checks `referralCodes/{code}`, indexed `users` query, direct `users/{id}`, and full scan.
+ */
+export async function resolveUserByReferralCodeRtdb(
+  db: Database,
+  codeOrUid: string
+): Promise<UserRecord | null> {
+  const result = await validateReferralCodeForSignupRtdb(db, codeOrUid);
+  return result.user;
+}
+
+export interface ReferralSyncOnRegisterResult {
+  warnings: string[];
+  level1User: UserRecord | null;
+  level2User: UserRecord | null;
+}
+
+async function incrementReferrerTeamCountersRtdb(
+  db: Database,
+  referrerUid: string,
+  level: 'A' | 'B',
+  now: number
+): Promise<string | null> {
+  const userRef = ref(db, `users/${referrerUid}`);
+  try {
+    await withRtdbTimeout(
+      runTransaction(userRef, (current) => {
+        if (!current || typeof current !== 'object') return current;
+        const c = current as Record<string, unknown>;
+        const nextTeamCount = Number(c.teamCount || 0) + 1;
+        if (level === 'A') {
+          return {
+            ...c,
+            teamCount: nextTeamCount,
+            level1Count: Number(c.level1Count || 0) + 1,
+            lastReferralAt: now,
+          };
+        }
+        return {
+          ...c,
+          teamCount: nextTeamCount,
+          level2Count: Number(c.level2Count || 0) + 1,
+        };
+      })
+    );
+    return null;
+  } catch (txErr) {
+    const detail = formatFirebaseErrorDetail(txErr);
+    console.warn(
+      `[ReferralLink] Transaction update on users/${referrerUid} failed, attempting targeted update:`,
+      detail
+    );
+    try {
+      const snap = await withRtdbTimeout(get(userRef));
+      const existing = snap.exists() ? (snap.val() as Record<string, unknown>) : {};
+      const patch: Record<string, unknown> = {
+        teamCount: Number(existing.teamCount || 0) + 1,
+      };
+      if (level === 'A') {
+        patch.level1Count = Number(existing.level1Count || 0) + 1;
+        patch.lastReferralAt = now;
+      } else {
+        patch.level2Count = Number(existing.level2Count || 0) + 1;
+      }
+      await withRtdbTimeout(update(userRef, patch));
+      return null;
+    } catch (updErr) {
+      const updDetail = formatFirebaseErrorDetail(updErr);
+      console.error(
+        `[ReferralLink] Failed updating referrer team data at users/${referrerUid}:`,
+        updDetail
+      );
+      return `users/${referrerUid} team update failed: ${updDetail}`;
+    }
+  }
 }
 
 export async function syncReferralOnRegisterRtdb(
@@ -250,68 +464,168 @@ export async function syncReferralOnRegisterRtdb(
   newUser: Omit<UserRecord, 'uid'>,
   knownLevel1?: UserRecord | null,
   knownLevel2?: UserRecord | null
-): Promise<void> {
+): Promise<ReferralSyncOnRegisterResult> {
+  const warnings: string[] = [];
   const refInput = (newUser.referredBy || '').trim();
-  if (!refInput) return;
+  if (!refInput) {
+    return { warnings, level1User: null, level2User: null };
+  }
+
+  let levelAUser = knownLevel1 || null;
+  // Re-fetch Level 1 user now that Auth is signed in (in case pre-signup read was stubbed)
+  if (!levelAUser || (!levelAUser.mobile && !levelAUser.email && !levelAUser.referredBy)) {
+    try {
+      const refreshed = await resolveUserByReferralCodeRtdb(db, refInput);
+      if (refreshed) levelAUser = refreshed;
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      console.warn(`[ReferralLink] Post-signup refresh of referrer "${refInput}" failed:`, detail);
+    }
+  }
+
+  if (!levelAUser || levelAUser.uid === newUid) {
+    return { warnings, level1User: levelAUser, level2User: null };
+  }
+
+  // 1. Add Level 1 member record in referrals/{level1Uid}/members/{newUid}
+  try {
+    await withRtdbTimeout(
+      set(
+        ref(db, `referrals/${levelAUser.uid}/members/${newUid}`),
+        stripUndefinedDeep({
+          uid: newUid,
+          name: newUser.name,
+          mobile: newUser.mobile,
+          referralCode: newUser.referralCode,
+          level: 'A',
+          buyVolume: 0,
+          earnedCommission: 0,
+          createdAt: newUser.createdAt,
+        })
+      )
+    );
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(
+      `[ReferralLink] Failed writing referrals/${levelAUser.uid}/members/${newUid}:`,
+      detail
+    );
+    warnings.push(`referrals/${levelAUser.uid} write failed: ${detail}`);
+  }
+
+  // 2. Update Level 1 referrer's team data in users/{level1Uid}
+  const l1CountErr = await incrementReferrerTeamCountersRtdb(
+    db,
+    levelAUser.uid,
+    'A',
+    newUser.createdAt
+  );
+  if (l1CountErr) {
+    warnings.push(l1CountErr);
+  }
+
+  // 3. Log Level 1 referral_joined transaction (isolated so failures never affect referral link)
+  const refTxId = generateId('TXN');
+  const refMsg = `${newUser.name} registered using your referral code ${levelAUser.referralCode || refInput.toUpperCase()}.`;
+  const refTxPayload = {
+    id: refTxId,
+    uid: levelAUser.uid,
+    type: 'referral_joined',
+    title: 'New Level 1 Referral Joined!',
+    message: refMsg,
+    status: 'info',
+    amount: 0,
+    balanceAfter: Number(levelAUser.walletBalance || 0),
+    createdAt: newUser.createdAt,
+  };
+  try {
+    await withRtdbTimeout(
+      set(ref(db, `transactions/${levelAUser.uid}/${refTxId}`), stripUndefinedDeep(refTxPayload))
+    );
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(
+      `[ReferralLink] Failed writing transactions/${levelAUser.uid}/${refTxId}:`,
+      detail
+    );
+    warnings.push(`transactions/${levelAUser.uid} write failed: ${detail}`);
+  }
 
   try {
-    const levelAUser = knownLevel1 || (await resolveUserByReferralCodeRtdb(db, refInput));
-    if (!levelAUser || levelAUser.uid === newUid) return;
+    await withRtdbTimeout(
+      set(ref(db, `recentActivity/${refTxId}`), stripUndefinedDeep(refTxPayload))
+    );
+  } catch (err) {
+    const detail = formatFirebaseErrorDetail(err);
+    console.error(`[ReferralLink] Failed writing recentActivity/${refTxId}:`, detail);
+    warnings.push(`recentActivity write failed: ${detail}`);
+  }
 
-    const updates: Record<string, unknown> = {
-      [`referrals/${levelAUser.uid}/members/${newUid}`]: {
-        uid: newUid,
-        name: newUser.name,
-        mobile: newUser.mobile,
-        referralCode: newUser.referralCode,
-        level: 'A',
-        buyVolume: 0,
-        earnedCommission: 0,
-        createdAt: newUser.createdAt,
-      },
-    };
+  // 4. Resolve Level 2 upline (re-check after Auth in case pre-signup read was restricted)
+  const levelBRef = (newUser.level2Upline || levelAUser.referredBy || '').trim();
+  let levelBUser = knownLevel2 || null;
+  if (!levelBUser && levelBRef) {
+    try {
+      levelBUser = await resolveUserByReferralCodeRtdb(db, levelBRef);
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      console.warn(`[ReferralLink] Level 2 upline lookup "${levelBRef}" failed:`, detail);
+    }
+  }
 
-    const refTxId = generateId('TXN');
-    const refMsg = `${newUser.name} registered using your referral code ${levelAUser.referralCode || refInput.toUpperCase()}.`;
-    const refTxPayload = {
-      id: refTxId,
-      uid: levelAUser.uid,
-      type: 'referral_joined',
-      title: 'New Level 1 Referral Joined!',
-      message: refMsg,
-      status: 'info',
-      amount: 0,
-      balanceAfter: Number(levelAUser.walletBalance || 0),
-      createdAt: newUser.createdAt,
-    };
-    updates[`transactions/${levelAUser.uid}/${refTxId}`] = refTxPayload;
-    updates[`recentActivity/${refTxId}`] = refTxPayload;
-
-    const levelBRef = (newUser.level2Upline || levelAUser.referredBy || '').trim();
-    const levelBUser =
-      knownLevel2 !== undefined
-        ? knownLevel2
-        : levelBRef
-          ? await resolveUserByReferralCodeRtdb(db, levelBRef)
-          : null;
-
-    if (levelBUser && levelBUser.uid !== newUid && levelBUser.uid !== levelAUser.uid) {
-      updates[`referrals/${levelBUser.uid}/members/${newUid}`] = {
-        uid: newUid,
-        name: newUser.name,
-        mobile: newUser.mobile,
-        referralCode: newUser.referralCode,
-        level: 'B',
-        buyVolume: 0,
-        earnedCommission: 0,
-        createdAt: newUser.createdAt,
-      };
+  if (levelBUser && levelBUser.uid !== newUid && levelBUser.uid !== levelAUser.uid) {
+    // Save newly resolved level2Upline back to new user's profile if missing
+    if (!newUser.level2Upline) {
+      try {
+        await withRtdbTimeout(
+          update(ref(db, `users/${newUid}`), { level2Upline: levelBUser.uid })
+        );
+      } catch (err) {
+        const detail = formatFirebaseErrorDetail(err);
+        console.error(`[ReferralLink] Failed updating users/${newUid}/level2Upline:`, detail);
+        warnings.push(`users/${newUid}/level2Upline update failed: ${detail}`);
+      }
     }
 
-    await withRtdbTimeout(update(ref(db), stripUndefinedDeep(updates)));
-  } catch {
-    // Non-fatal referral sync
+    // Add Level 2 member record in referrals/{level2Uid}/members/{newUid}
+    try {
+      await withRtdbTimeout(
+        set(
+          ref(db, `referrals/${levelBUser.uid}/members/${newUid}`),
+          stripUndefinedDeep({
+            uid: newUid,
+            name: newUser.name,
+            mobile: newUser.mobile,
+            referralCode: newUser.referralCode,
+            level: 'B',
+            buyVolume: 0,
+            earnedCommission: 0,
+            createdAt: newUser.createdAt,
+          })
+        )
+      );
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      console.error(
+        `[ReferralLink] Failed writing referrals/${levelBUser.uid}/members/${newUid}:`,
+        detail
+      );
+      warnings.push(`referrals/${levelBUser.uid} write failed: ${detail}`);
+    }
+
+    // Update Level 2 referrer's team data in users/{level2Uid}
+    const l2CountErr = await incrementReferrerTeamCountersRtdb(
+      db,
+      levelBUser.uid,
+      'B',
+      newUser.createdAt
+    );
+    if (l2CountErr) {
+      warnings.push(l2CountErr);
+    }
   }
+
+  return { warnings, level1User: levelAUser, level2User: levelBUser };
 }
 
 async function writeCommissionHistoryRtdb(
